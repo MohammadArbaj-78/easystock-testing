@@ -67,12 +67,12 @@ def _load():
     from reportlab.lib.units import mm
     from reportlab.pdfgen import canvas as canvas_module
     from reportlab.platypus import (
-        BaseDocTemplate, CondPageBreak, Frame, KeepTogether, PageTemplate,
+        BaseDocTemplate, CondPageBreak, Frame, KeepTogether, PageBreak, PageTemplate,
         Paragraph, Spacer, Table, TableStyle,
     )
     return {
         "colors": colors, "TA_RIGHT": TA_RIGHT, "A4": A4, "ParagraphStyle": ParagraphStyle, "mm": mm,
-        "canvas": canvas_module, "BaseDocTemplate": BaseDocTemplate, "CondPageBreak": CondPageBreak,
+        "canvas": canvas_module, "BaseDocTemplate": BaseDocTemplate, "CondPageBreak": CondPageBreak, "PageBreak": PageBreak,
         "Frame": Frame, "KeepTogether": KeepTogether, "PageTemplate": PageTemplate,
         "Paragraph": Paragraph, "Spacer": Spacer, "Table": Table, "TableStyle": TableStyle,
     }
@@ -230,6 +230,26 @@ def _title_block(kit: _Kit, heading: str, line: str) -> list:
     return [kit.para(heading, kit.h1), kit.para(line, kit.sub), kit.spacer(3)]
 
 
+def _name_bar(kit: _Kit, name: str, sub: str, right: str, right_color: str = None):
+    """The line that opens one customer / agency: name (and mobile) on the left,
+    the amount on the right, on a light band - so every block starts clearly."""
+    rl, colors = kit.rl, kit.colors
+    left = kit.para(name, kit.cell_b)
+    if sub:
+        left = [left, kit.para(sub, kit.sub)]
+    big = rl["ParagraphStyle"]("nb_r", parent=kit.cell_br, fontSize=10.5, leading=13)
+    cell_right = kit.para_colored(right, right_color, big) if right_color else kit.para(right, big)
+    table = rl["Table"]([[left, cell_right]], colWidths=[kit.width() * 0.62, kit.width() * 0.38])
+    table.setStyle(rl["TableStyle"]([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#E7F1EF")),
+        ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor(_TEAL)),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    return table
+
+
 def _date_text(value) -> str:
     """A date (or a timestamp text) as 23 Nov 2026; anything else as it is."""
     text = str(value or "").strip()
@@ -287,19 +307,19 @@ def build_udhar_pdf(store_name: str, customers: list, entries: list) -> bytes:
         return kit.build(story)
 
     mm = kit.mm
-    widths = [9 * mm, 47 * mm, 24 * mm, 24 * mm, 24 * mm, 28 * mm, 24 * mm]
+    widths = [10 * mm, 56 * mm, 28 * mm, 28 * mm, 28 * mm, 30 * mm]
     story.append(kit.grid(
-        ["#", "Customer", "Mobile", "Udhar diya", "Jama", "Baki", "Last entry"], rows, widths,
-        total_row=["", "Total", "", money(total_gave), money(total_got), money(to_receive), ""],
+        ["#", "Customer", "Mobile", "Udhar diya", "Jama", "Baki"], [row[:6] for row in rows], widths,
+        total_row=["", "Total", "", money(total_gave), money(total_got), money(to_receive)],
         align_right={3, 4, 5},
     ))
 
     with_entries = [c for c in ordered if by_customer.get(c["customer_id"])]
     if with_entries:
-        story.append(kit.rl["CondPageBreak"](60 * mm))
+        story.append(kit.rl["CondPageBreak"](70 * kit.mm))
         story.append(kit.para("Customer-wise entries", kit.h2))
     for customer in with_entries:
-        story.append(kit.rl["CondPageBreak"](38 * mm))
+        story.append(kit.rl["CondPageBreak"](45 * mm))
         entries_sorted = sorted(by_customer[customer["customer_id"]], key=lambda e: (str(e.get("entry_date") or ""), e.get("entry_id") or 0))
         running = 0.0
         body = []
@@ -309,15 +329,17 @@ def build_udhar_pdf(store_name: str, customers: list, entries: list) -> bytes:
             got_text = money(entry["amount"]) if entry["kind"] == "got" else ""
             body.append([_date_text(entry.get("entry_date")), kit.para(entry.get("note") or "", kit.cell), gave_text, got_text, money(running)])
         balance = round(float(customer.get("balance") or 0), 2)
-        gave, got = totals(customer["customer_id"])
-        story.append(kit.para(f"{customer['name']}  -  {customer.get('mobile') or ''}", kit.cell_b))
-        story.append(kit.spacer(1.5))
+        story.append(_name_bar(
+            kit, customer["name"], customer.get("mobile") or "",
+            (f"Baki {money(balance)}" if balance > 0 else f"Advance {money(-balance)}" if balance < 0 else "Hisab barabar"),
+            _RED if balance > 0 else _GREEN if balance < 0 else _MUTED,
+        ))
+        story.append(kit.spacer(1))
         story.append(kit.grid(
             ["Date", "Note", "Udhar diya", "Jama", "Balance"], body,
-            [24 * mm, 66 * mm, 29 * mm, 29 * mm, 32 * mm],
-            total_row=["Total", "", money(gave), money(got), money(balance)], align_right={2, 3, 4},
+            [26 * mm, 62 * mm, 30 * mm, 30 * mm, 32 * mm], align_right={2, 3, 4},
         ))
-        story.append(kit.spacer(4))
+        story.append(kit.spacer(5))
     return kit.build(story)
 
 
@@ -401,38 +423,76 @@ def build_agencies_pdf(store_name: str, agencies: list, details: dict) -> bytes:
         total_row=["", "Total", money(all_billed), money(all_paid), money(outstanding)], align_right={2, 3, 4},
     ))
 
-    story.append(kit.rl["CondPageBreak"](60 * mm))
-    story.append(kit.para("Agency-wise ledger", kit.h2))
+    story.append(kit.rl["CondPageBreak"](70 * kit.mm))
+    story.append(kit.para("Agency-wise bills aur payments", kit.h2))
     for agency in ordered:
         detail = details.get(agency["agency_id"]) or {}
-        events = []
-        for bill in detail.get("bills", []):
-            events.append((str(bill.get("created_at") or ""), "bill", bill))
-        for payment in detail.get("payments", []):
-            events.append((str(payment.get("created_at") or ""), "payment", payment))
-        if not events:
+        bills, payments = detail.get("bills", []), detail.get("payments", [])
+        if not bills and not payments:
             continue
-        events.sort(key=lambda item: item[0])               # the order they were saved in
-        running, body = 0.0, []
-        for _, kind, row in events:
-            if kind == "bill":
-                amount = float(row.get("grand_total") or 0)
-                running = round(running + amount, 2)
-                body.append([_date_text(row.get("invoice_date") or row.get("created_at")), "Bill", money(amount), "", money(running)])
-            else:
-                amount = float(row.get("amount") or 0)
-                running = round(running - amount, 2)
-                body.append([_date_text(row.get("paid_on") or row.get("created_at")), "Payment", "", money(amount), money(running)])
         billed, paid, balance = figures(agency)
-        story.append(kit.rl["CondPageBreak"](38 * mm))
-        story.append(kit.para(agency["agency_name"], kit.cell_b))
-        story.append(kit.spacer(1.5))
-        story.append(kit.grid(
-            ["Date", "Particulars", "Bill amount", "Paid", "Balance"], body,
-            [30 * mm, 38 * mm, 38 * mm, 38 * mm, 36 * mm],
-            total_row=["Total", "", money(billed), money(paid), money(balance)], align_right={2, 3, 4},
+        story.append(kit.rl["CondPageBreak"](50 * mm))
+        story.append(_name_bar(
+            kit, agency["agency_name"], f"Bills {money(billed)}   |   Paid {money(paid)}",
+            (f"Baki {money(balance)}" if balance > 0 else f"Advance {money(-balance)}" if balance < 0 else "Hisab barabar"),
+            _RED if balance > 0 else _GREEN if balance < 0 else _MUTED,
         ))
-        story.append(kit.spacer(4))
+        story.append(kit.spacer(1))
+        if bills:                                           # as given: newest bill date first
+            body = [[_date_text(b.get("invoice_date") or b.get("created_at")), money(b.get("grand_total"))] for b in bills]
+            story.append(kit.grid(["Bills - date", "Bill amount"], body, [kit.width() * 0.5, kit.width() * 0.5],
+                                  total_row=["Total bills", money(billed)], align_right={1}))
+            story.append(kit.spacer(2))
+        if payments:
+            body = [[_date_text(p.get("paid_on") or p.get("created_at")), money(p.get("amount"))] for p in payments]
+            story.append(kit.grid(["Payments - date", "Paid"], body, [kit.width() * 0.5, kit.width() * 0.5],
+                                  total_row=["Total paid", money(paid)], align_right={1}))
+        story.append(kit.spacer(5))
+    return kit.build(story)
+
+
+# --------------------------------------------------------------- Products list
+
+def build_products_pdf(store_name: str, products: list) -> bytes:
+    """products: [{"name", "batch_number", "expiry_date", "quantity", "mrp", "rate"}] (all of the store)."""
+    kit = _Kit(store_name, "Products list")
+    mm = kit.mm
+    ordered = sorted(products, key=lambda p: (str(p.get("name") or "").lower(), str(p.get("batch_number") or "")))
+    in_stock = sum(1 for p in ordered if float(p.get("quantity") or 0) > 0)
+    story = _title_block(kit, "Products - Medicine list", f"{kit.store_name}  |  {now_ist().strftime('%d %b %Y')}")
+    story.append(kit.summary_strip([
+        ("Total medicines (lots)", str(len(ordered)), None),
+        ("Stock me hai", str(in_stock), _GREEN),
+        ("Stock khatam", str(len(ordered) - in_stock), _RED if len(ordered) - in_stock else None),
+    ]))
+    story.append(kit.spacer(4))
+    if not ordered:
+        story.append(kit.para("Abhi koi medicine nahi hai.", kit.note))
+        return kit.build(story)
+
+    def num(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return "-"
+        return f"{number:,.2f}"
+
+    def qty(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return "-"
+        return str(int(number)) if number == int(number) else str(number)
+
+    rows = [
+        [str(i), kit.para(p.get("name") or "", kit.cell_b), p.get("batch_number") or "-", p.get("expiry_date") or "-",
+         qty(p.get("quantity")), num(p.get("mrp")), num(p.get("rate"))]
+        for i, p in enumerate(ordered, 1)
+    ]
+    story.append(kit.grid(
+        ["#", "Medicine", "Batch", "Expiry", "Qty", "MRP", "Rate"], rows,
+        [10 * mm, 62 * mm, 28 * mm, 20 * mm, 16 * mm, 22 * mm, 22 * mm], align_right={4, 5, 6},
+    ))
     return kit.build(story)
 
 

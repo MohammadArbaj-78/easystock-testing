@@ -612,3 +612,141 @@ def _get_payments_for_agency_supabase(store_id: int, agency_id: int) -> list:
         .execute()
     )
     return list(response.data or [])
+
+
+# =====================================================================
+# Merge / delete agencies (used by the Agencies "Edit" mode)
+#
+# Tables that point at an agency: agency_bills, agency_payments,
+# agency_medicines (always there) and low_stock_diary, agency_contacts
+# (optional - a missing one is skipped, it never stops the merge).
+# The agency rows themselves are removed LAST, so if anything fails on the
+# way no agency disappears.
+# =====================================================================
+
+_CORE_AGENCY_TABLES = ("agency_bills", "agency_payments", "agency_medicines")
+
+
+def merge_agencies(store_id: int, target_id: int, source_ids: list) -> None:
+    """Move everything of the source agencies to target_id, then delete the
+    source agencies. Own store only."""
+    sources = [int(agency_id) for agency_id in source_ids if int(agency_id) != int(target_id)]
+    if not sources:
+        return
+    if ACTIVE_DB_BACKEND == "supabase":
+        _merge_agencies_supabase(store_id, int(target_id), sources)
+    else:
+        _merge_agencies_sqlite(store_id, int(target_id), sources)
+
+
+def delete_agencies(store_id: int, agency_ids: list) -> None:
+    """Delete these agencies with their bills, payments and medicine rows. A
+    diary medicine that was on the agency's list goes back to the plain diary."""
+    ids = [int(agency_id) for agency_id in agency_ids]
+    if not ids:
+        return
+    if ACTIVE_DB_BACKEND == "supabase":
+        _delete_agencies_supabase(store_id, ids)
+    else:
+        _delete_agencies_sqlite(store_id, ids)
+
+
+def _marks(ids: list) -> str:
+    return ",".join("?" for _ in ids)
+
+
+def _try_sqlite(connection, sql: str, params: list) -> None:
+    """An optional table (it may not exist yet) - failure is ignored."""
+    try:
+        connection.execute(sql, params)
+    except Exception:
+        pass
+
+
+def _merge_agencies_sqlite(store_id: int, target_id: int, sources: list) -> None:
+    marks = _marks(sources)
+    with get_connection() as connection:
+        for table in _CORE_AGENCY_TABLES:
+            connection.execute(
+                f"UPDATE {table} SET agency_id = ? WHERE store_id = ? AND agency_id IN ({marks})",
+                [target_id, store_id, *sources],
+            )
+        _try_sqlite(connection, f"UPDATE low_stock_diary SET agency_id = ? WHERE store_id = ? AND agency_id IN ({marks})",
+                    [target_id, store_id, *sources])
+        # the target keeps its own saved number; else it takes one from the merged agencies
+        try:
+            has_number = connection.execute(
+                "SELECT 1 FROM agency_contacts WHERE store_id = ? AND agency_id = ?", (store_id, target_id)
+            ).fetchone()
+            if not has_number:
+                connection.execute(
+                    f"UPDATE agency_contacts SET agency_id = ? WHERE contact_id = (SELECT MIN(contact_id) FROM agency_contacts "
+                    f"WHERE store_id = ? AND agency_id IN ({marks}))",
+                    [target_id, store_id, *sources],
+                )
+            connection.execute(
+                f"DELETE FROM agency_contacts WHERE store_id = ? AND agency_id IN ({marks})", [store_id, *sources]
+            )
+        except Exception:
+            pass
+        connection.execute(
+            f"DELETE FROM agencies WHERE store_id = ? AND agency_id IN ({marks})", [store_id, *sources]
+        )
+
+
+def _delete_agencies_sqlite(store_id: int, ids: list) -> None:
+    marks = _marks(ids)
+    with get_connection() as connection:
+        for table in _CORE_AGENCY_TABLES:
+            connection.execute(f"DELETE FROM {table} WHERE store_id = ? AND agency_id IN ({marks})", [store_id, *ids])
+        _try_sqlite(connection, f"UPDATE low_stock_diary SET agency_id = NULL WHERE store_id = ? AND agency_id IN ({marks})",
+                    [store_id, *ids])
+        _try_sqlite(connection, f"DELETE FROM agency_contacts WHERE store_id = ? AND agency_id IN ({marks})", [store_id, *ids])
+        connection.execute(f"DELETE FROM agencies WHERE store_id = ? AND agency_id IN ({marks})", [store_id, *ids])
+
+
+def _supabase_table(name: str):
+    from core.supabase_client import get_supabase_client
+    return get_supabase_client().table(name)
+
+
+def _try_supabase(action) -> None:
+    """An optional table (it may not exist yet) - failure is ignored."""
+    try:
+        action()
+    except Exception:
+        pass
+
+
+def _merge_agencies_supabase(store_id: int, target_id: int, sources: list) -> None:
+    for table in _CORE_AGENCY_TABLES:
+        (_supabase_table(table).update({"agency_id": target_id})
+         .eq("store_id", store_id).in_("agency_id", sources).execute())
+    _try_supabase(lambda: _supabase_table("low_stock_diary").update({"agency_id": target_id})
+                  .eq("store_id", store_id).in_("agency_id", sources).execute())
+
+    def contacts():
+        table = _supabase_table("agency_contacts")
+        mine = table.select("agency_id").eq("store_id", store_id).eq("agency_id", target_id).execute().data
+        if not mine:
+            rows = (_supabase_table("agency_contacts").select("agency_id, mobile")
+                    .eq("store_id", store_id).in_("agency_id", sources).execute().data or [])
+            if rows:
+                _supabase_table("agency_contacts").upsert(
+                    {"store_id": store_id, "agency_id": target_id, "mobile": rows[0]["mobile"]},
+                    on_conflict="store_id,agency_id",
+                ).execute()
+        _supabase_table("agency_contacts").delete().eq("store_id", store_id).in_("agency_id", sources).execute()
+
+    _try_supabase(contacts)
+    _agencies_table().delete().eq("store_id", store_id).in_("agency_id", sources).execute()
+
+
+def _delete_agencies_supabase(store_id: int, ids: list) -> None:
+    for table in _CORE_AGENCY_TABLES:
+        _supabase_table(table).delete().eq("store_id", store_id).in_("agency_id", ids).execute()
+    _try_supabase(lambda: _supabase_table("low_stock_diary").update({"agency_id": None})
+                  .eq("store_id", store_id).in_("agency_id", ids).execute())
+    _try_supabase(lambda: _supabase_table("agency_contacts").delete()
+                  .eq("store_id", store_id).in_("agency_id", ids).execute())
+    _agencies_table().delete().eq("store_id", store_id).in_("agency_id", ids).execute()

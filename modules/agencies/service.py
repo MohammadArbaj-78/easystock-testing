@@ -10,6 +10,7 @@ complete enough to record as a bill, and validating a payment amount.
 import logging
 import math
 
+from core.date_text import newest_first
 from modules.agencies import repository as agencies_repository
 
 logger = logging.getLogger(__name__)
@@ -161,8 +162,8 @@ def get_agency_detail(store_id: int, agency_id: int) -> dict:
         {"bills": [...], "payments": [...], "total_billed": float,
          "total_paid": float, "balance": float}
     """
-    bills = agencies_repository.get_bills_for_agency(store_id, agency_id)
-    payments = agencies_repository.get_payments_for_agency(store_id, agency_id)
+    bills = newest_first(agencies_repository.get_bills_for_agency(store_id, agency_id))
+    payments = _payments_newest_first(agencies_repository.get_payments_for_agency(store_id, agency_id))
     total_billed = sum(bill["grand_total"] for bill in bills)
     total_paid = sum(payment["amount"] for payment in payments)
     return {
@@ -172,6 +173,11 @@ def get_agency_detail(store_id: int, agency_id: int) -> dict:
         "total_paid": total_paid,
         "balance": total_billed - total_paid,
     }
+
+
+def _payments_newest_first(payments: list) -> list:
+    """Payments by their payment date, newest first (same rule as the bills)."""
+    return newest_first(payments, date_key="paid_on", id_key="payment_id")
 
 
 def get_all_agency_details(store_id: int) -> dict:
@@ -193,6 +199,8 @@ def get_all_agency_details(store_id: int) -> dict:
     for payment in agencies_repository.get_payments_for_store(store_id):
         entry(payment["agency_id"])["payments"].append(payment)
     for detail in details.values():
+        detail["bills"] = newest_first(detail["bills"])                  # by the date on the bill, newest first
+        detail["payments"] = _payments_newest_first(detail["payments"])
         detail["total_billed"] = sum(b["grand_total"] for b in detail["bills"])
         detail["total_paid"] = sum(p["amount"] for p in detail["payments"])
         detail["balance"] = detail["total_billed"] - detail["total_paid"]
@@ -301,3 +309,97 @@ def _parse_positive_amount(value) -> float:
     except ValueError:
         return None
     return number if number > 0 else None
+
+
+# ---------------------------------------------------------------- edit mode
+
+def _money(value) -> float:
+    try:
+        return round(float(value or 0), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def plan_total_edit(old_billed, old_paid, new_billed, new_paid, new_balance) -> dict:
+    """What an edit of the three totals means, as the two amounts to ADD to the
+    ledger: {"billed": +/- amount, "paid": +/- amount} (0 = nothing to add), or
+    {"error": text}. The ledger itself is never rewritten - a changed total is
+    recorded as one "Adjustment" entry, so bills and payments stay as they were.
+
+    - billed and/or paid changed: those are used (the balance follows from them);
+    - only the balance changed: a higher balance = more billed, a lower
+      balance = more paid."""
+    old_billed, old_paid = _money(old_billed), _money(old_paid)
+    new_billed, new_paid, new_balance = _money(new_billed), _money(new_paid), _money(new_balance)
+    if new_billed < 0 or new_paid < 0:
+        return {"error": "Total billed / Total paid minus me nahi ho sakta."}
+    billed_change = round(new_billed - old_billed, 2)
+    paid_change = round(new_paid - old_paid, 2)
+    if billed_change or paid_change:
+        return {"billed": billed_change, "paid": paid_change}
+    balance_change = round(new_balance - (old_billed - old_paid), 2)
+    if balance_change > 0:
+        return {"billed": balance_change, "paid": 0.0}
+    if balance_change < 0:
+        return {"billed": 0.0, "paid": -balance_change}
+    return {"billed": 0.0, "paid": 0.0}
+
+
+def apply_total_edit(store_id: int, agency_id: int, old_billed, old_paid, new_billed, new_paid, new_balance) -> dict:
+    """Save an edit of one agency's totals (see plan_total_edit).
+    {"status": "same"} | {"status": "saved", "billed", "paid"} | {"status": "error", "error"}.
+    Never raises."""
+    plan = plan_total_edit(old_billed, old_paid, new_billed, new_paid, new_balance)
+    if "error" in plan:
+        return {"status": "error", "error": plan["error"]}
+    if not plan["billed"] and not plan["paid"]:
+        return {"status": "same"}
+    try:
+        from datetime import date
+        if plan["billed"]:
+            agencies_repository.add_bill(store_id, int(agency_id), "Adjustment", plan["billed"])
+        if plan["paid"]:
+            agencies_repository.add_payment(store_id, int(agency_id), plan["paid"], date.today().isoformat())
+    except Exception as error:
+        return {"status": "error", "error": str(error)}
+    return {"status": "saved", "billed": plan["billed"], "paid": plan["paid"]}
+
+
+def merge_target(selected: list, details: dict) -> int:
+    """Which of the selected agencies stays when they are merged: the one with
+    the most bills + payments (first in the list when equal)."""
+    def size(agency_id):
+        detail = details.get(agency_id) or {}
+        return len(detail.get("bills", [])) + len(detail.get("payments", []))
+    best = selected[0]
+    for agency_id in selected[1:]:
+        if size(agency_id) > size(best):
+            best = agency_id
+    return best
+
+
+def merge_agencies(store_id: int, selected: list, details: dict) -> dict:
+    """Merge the selected agencies into one (all bills, payments and medicines
+    together). {"status": "merged", "target": agency_id, "count": merged away}
+    | "few" (less than 2 chosen) | "error"."""
+    ids = list(dict.fromkeys(int(agency_id) for agency_id in selected))
+    if len(ids) < 2:
+        return {"status": "few"}
+    target = merge_target(ids, details)
+    try:
+        agencies_repository.merge_agencies(store_id, target, ids)
+    except Exception as error:
+        return {"status": "error", "error": str(error)}
+    return {"status": "merged", "target": target, "count": len(ids) - 1}
+
+
+def delete_agencies(store_id: int, selected: list) -> dict:
+    """Delete the selected agencies. {"status": "deleted", "count"} | "few" | "error"."""
+    ids = list(dict.fromkeys(int(agency_id) for agency_id in selected))
+    if not ids:
+        return {"status": "few"}
+    try:
+        agencies_repository.delete_agencies(store_id, ids)
+    except Exception as error:
+        return {"status": "error", "error": str(error)}
+    return {"status": "deleted", "count": len(ids)}

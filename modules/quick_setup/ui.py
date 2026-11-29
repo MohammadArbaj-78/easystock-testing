@@ -13,6 +13,7 @@ from modules.quick_setup import service as quick_setup_service
 from modules.store_settings import service as store_settings_service
 from core.session import get_current_store_id
 from core.cache_utils import bump_cache_epoch
+from core.session import get_current_store_name
 
 SEARCH_RESULT_LIMIT = 20
 _CART_KEY = "quick_setup_cart"
@@ -35,6 +36,8 @@ def render_quick_setup_page() -> None:
     _reset_if_other_store(store_id)
     cart = st.session_state.setdefault(_CART_KEY, {})
 
+    _render_backup_button(store_id)
+
     # Save bar is OUTSIDE the tabs - it works on the shared cart, so
     # selections made in EITHER tab (database search/browse, or an
     # uploaded file) get saved together with one click.
@@ -49,6 +52,22 @@ def render_quick_setup_page() -> None:
         _render_database_search_tab(store_id, cart)
     with upload_tab:
         _render_upload_tab(store_id, cart)
+
+
+def _render_backup_button(store_id: int) -> None:
+    """One button: the whole record (products, udhar, diary, agencies) as a ZIP of PDFs.
+    Nothing is made until it is pressed; the screen does not reload."""
+    store_name = get_current_store_name()              # read here: the file is made in another thread
+    try:
+        from core import backup
+        with st.container(key="qs_backup"):
+            st.download_button(
+                "💾 Backup download", data=lambda: backup.build_backup_zip(store_id, store_name),
+                file_name=backup.zip_name(), mime="application/zip", key="qs_backup_btn", on_click="ignore",
+                help="Products, Udhar, Diary aur Agencies ki PDF ek ZIP me.",
+            )
+    except Exception:
+        pass                                           # an old Streamlit without these options: no button
 
 
 def _render_database_search_tab(store_id: int, cart: dict) -> None:

@@ -14,8 +14,7 @@ modules.agencies.service or modules.agencies.repository, never here.
 import streamlit as st
 
 from modules.agencies import service as agencies_service
-from core import pdf_export
-from core.session import get_current_store_id, get_current_store_name
+from core.session import get_current_store_id
 from core.cache_utils import get_cache_epoch, bump_cache_epoch
 import html
 
@@ -125,14 +124,27 @@ def _get_agency_detail_cached(store_id: int, agency_id: int, _epoch: int) -> dic
     return agencies_service.get_agency_detail(store_id, agency_id)
 
 
+_EDIT_MODE = "ag_edit_mode"
+_PENDING = "ag_pending"        # what the owner typed in the Edit mode: {agency_id: {...}} (kept in the session)
+_FLASH = "ag_flash"
+_SELECTED = "ag_selected"
+
+
 def render_agencies_page() -> None:
     """Render the Agencies (ledger) screen."""
     st.subheader("🏢 Agencies")
 
     store_id = get_current_store_id()
+    edit_on = bool(st.session_state.get(_EDIT_MODE, False))
+    if not edit_on and st.session_state.get(_PENDING):
+        _save_pending(store_id)                      # Edit was switched off (or the screen left): save now
+
     agencies = _get_agency_ledger_cached(store_id, get_cache_epoch(store_id))
 
+    flash = st.session_state.pop(_FLASH, None)
     if not agencies:
+        if flash:
+            getattr(st, flash[0])(flash[1])
         st.info(
             "No agencies yet. Scanning and saving an invoice with an "
             "agency name will add one here automatically."
@@ -140,6 +152,10 @@ def render_agencies_page() -> None:
         return
 
     st.markdown(_CARD_CSS, unsafe_allow_html=True)
+    edit_on = st.toggle("✏️ Edit", key=_EDIT_MODE, help="Total badlo, agency merge ya delete karo. Band karte hi save ho jata hai.")
+    if flash:
+        getattr(st, flash[0])(flash[1])
+
     all_details = _get_all_agency_details_cached(store_id, get_cache_epoch(store_id))
     photo_paths = tuple(sorted({
         bill["image_path"]
@@ -150,14 +166,11 @@ def render_agencies_page() -> None:
     image_urls = _get_bill_image_urls_cached(photo_paths) if photo_paths else {}
 
     total_balance = sum(agency["balance"] for agency in agencies)
-    store_name = get_current_store_name()              # read here: the PDF is made in another thread
-    pdf_export.pdf_button(
-        "Download PDF",
-        lambda: pdf_export.build_agencies_pdf(store_name, agencies, all_details),
-        "Agencies_Ledger", "agencies",
-    )
     st.markdown(_tiles_html(agencies, total_balance), unsafe_allow_html=True)
 
+    if edit_on:
+        _render_edit_panel(store_id, agencies)
+        pending = {}
     for agency in agencies:
         balance = agency["balance"]
         if balance > 0:
@@ -169,20 +182,137 @@ def render_agencies_page() -> None:
 
         with st.container(key=f"agency_card_{agency['agency_id']}"):
             with st.expander(f"**{_label_text(str(agency['agency_name']))}**  {balance_label}"):
-                _render_agency_detail(store_id, agency, all_details.get(agency["agency_id"]), image_urls)
+                _render_agency_detail(
+                    store_id, agency, all_details.get(agency["agency_id"]), image_urls,
+                    edit_pending=pending if edit_on else None,
+                )
+    if edit_on:
+        st.session_state[_PENDING] = pending
 
 
-def _render_agency_detail(store_id: int, agency: dict, detail: dict = None, image_urls: dict = None) -> None:
+# ----------------------------------------------------------- Edit mode
+
+def _two(value) -> float:
+    try:
+        return round(float(value or 0), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _render_totals_editor(agency_id: int, detail: dict, pending: dict) -> None:
+    """Total billed / Total paid / Balance as boxes. What is typed is only
+    remembered here (in `pending`); it is saved when Edit is switched off."""
+    old_billed, old_paid = _two(detail["total_billed"]), _two(detail["total_paid"])
+    base = f"{agency_id}_{old_billed:.2f}_{old_paid:.2f}"      # new keys whenever the real totals change
+    billed_key, paid_key = f"ag_eb_{base}", f"ag_ep_{base}"
+    columns = st.columns(3)
+    billed = columns[0].number_input("Total billed (₹)", min_value=0.0, value=old_billed, step=100.0,
+                                     format="%.2f", key=billed_key)
+    paid = columns[1].number_input("Total paid (₹)", min_value=0.0, value=old_paid, step=100.0,
+                                   format="%.2f", key=paid_key)
+    # the balance box starts again from billed - paid whenever one of them is changed
+    balance = columns[2].number_input("Balance (₹)", value=round(billed - paid, 2), step=100.0, format="%.2f",
+                                      key=f"ag_ebal_{base}_{billed:.2f}_{paid:.2f}")
+    pending[agency_id] = {"old_billed": old_billed, "old_paid": old_paid,
+                          "billed": _two(billed), "paid": _two(paid), "balance": _two(balance)}
+
+
+def _save_pending(store_id: int) -> None:
+    """Save everything typed in the Edit mode (only what really changed)."""
+    pending = st.session_state.pop(_PENDING, None) or {}
+    if not pending:
+        return
+    details = _get_all_agency_details_cached(store_id, get_cache_epoch(store_id))
+    saved, problem = 0, None
+    for agency_id, values in pending.items():
+        detail = details.get(agency_id) or {"total_billed": 0, "total_paid": 0}
+        if (_two(detail["total_billed"]), _two(detail["total_paid"])) != (values["old_billed"], values["old_paid"]):
+            continue                                  # the ledger changed meanwhile: do not overwrite it
+        result = agencies_service.apply_total_edit(
+            store_id, agency_id, values["old_billed"], values["old_paid"],
+            values["billed"], values["paid"], values["balance"],
+        )
+        if result["status"] == "saved":
+            saved += 1
+        elif result["status"] == "error":
+            problem = result["error"]
+    if saved:
+        bump_cache_epoch(store_id)
+        st.session_state[_FLASH] = ("success", f"✅ {saved} agency ka hisab save ho gaya.")
+    if problem:
+        st.session_state[_FLASH] = ("error", f"Hisab save nahi ho paya: {problem}")
+
+
+def _after_agency_change(store_id: int) -> None:
+    """Merge / delete changed which agency owns what: every screen that keeps a
+    copy (the diary lists, the saved numbers) reads again."""
+    bump_cache_epoch(store_id)
+    for key in ("lsd_state", "lsa_mobiles", _SELECTED):
+        st.session_state.pop(key, None)
+
+
+def _merge_clicked(store_id: int) -> None:
+    chosen = list(st.session_state.get(_SELECTED) or [])
+    _save_pending(store_id)                           # typed totals are saved first
+    details = agencies_service.get_all_agency_details(store_id)
+    names = {a["agency_id"]: a["agency_name"] for a in agencies_service.get_agency_ledger(store_id)}
+    result = agencies_service.merge_agencies(store_id, chosen, details)
+    if result["status"] == "merged":
+        _after_agency_change(store_id)
+        st.session_state[_FLASH] = (
+            "success", f"✅ {result['count'] + 1} agency merge ho gayi - ab sab '{names.get(result['target'], '')}' me hai.",
+        )
+    elif result["status"] == "few":
+        st.session_state[_FLASH] = ("warning", "Merge ke liye kam se kam 2 agency chuno.")
+    else:
+        st.session_state[_FLASH] = ("error", f"Merge nahi ho paya: {result['error']}")
+
+
+def _delete_clicked(store_id: int) -> None:
+    chosen = list(st.session_state.get(_SELECTED) or [])
+    st.session_state.pop(_PENDING, None)              # the deleted agencies' typed totals are not needed
+    result = agencies_service.delete_agencies(store_id, chosen)
+    if result["status"] == "deleted":
+        _after_agency_change(store_id)
+        st.session_state[_FLASH] = ("success", f"🗑️ {result['count']} agency delete ho gayi.")
+    elif result["status"] == "few":
+        st.session_state[_FLASH] = ("warning", "Pehle agency chuno.")
+    else:
+        st.session_state[_FLASH] = ("error", f"Delete nahi ho paya: {result['error']}")
+
+
+def _render_edit_panel(store_id: int, agencies: list) -> None:
+    """Edit mode, at the top: choose agencies, then Merge or Delete."""
+    st.caption("Agency kholkar uska total badlo. Edit band karte hi sab save ho jayega.")
+    labels = {agency["agency_id"]: str(agency["agency_name"]) for agency in agencies}
+    chosen = st.multiselect(
+        "Agency chuno", options=list(labels), format_func=lambda agency_id: labels.get(agency_id, str(agency_id)),
+        key=_SELECTED, placeholder="Merge / delete ke liye agency chuno", label_visibility="collapsed",
+    )
+    merge_col, delete_col = st.columns(2)
+    merge_col.button("🔗 Merge", key="ag_merge_btn", use_container_width=True, disabled=len(chosen) < 2,
+                     on_click=_merge_clicked, args=(store_id,))
+    with delete_col.popover("🗑️ Delete", use_container_width=True, disabled=not chosen):
+        st.caption(f"{len(chosen)} agency, unke bills aur payments sab delete ho jayenge. Wapas nahi aayenge.")
+        st.button("Haan, delete karo", key="ag_delete_btn", type="primary",
+                  on_click=_delete_clicked, args=(store_id,))
+
+
+def _render_agency_detail(store_id: int, agency: dict, detail: dict = None, image_urls: dict = None,
+                          edit_pending: dict = None) -> None:
     """Render one agency's dropdown: summary, Pay form, its medicines,
     then its bills. `detail` comes from ONE query for all agencies."""
     agency_id = agency["agency_id"]
     if detail is None:
         detail = {"bills": [], "payments": [], "total_billed": 0, "total_paid": 0, "balance": 0}
 
-    summary_columns = st.columns(3)
-    summary_columns[0].metric("Total billed", f"₹{detail['total_billed']:,.2f}")
-    summary_columns[1].metric("Total paid", f"₹{detail['total_paid']:,.2f}")
-    summary_columns[2].metric("Balance", f"₹{detail['balance']:,.2f}")
+    if edit_pending is not None:
+        _render_totals_editor(agency_id, detail, edit_pending)
+    else:
+        summary_columns = st.columns(3)
+        summary_columns[0].metric("Total billed", f"₹{detail['total_billed']:,.2f}")
+        summary_columns[1].metric("Total paid", f"₹{detail['total_paid']:,.2f}")
+        summary_columns[2].metric("Balance", f"₹{detail['balance']:,.2f}")
 
     _render_pay_form(store_id, agency_id)
 
