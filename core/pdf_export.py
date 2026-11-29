@@ -451,6 +451,23 @@ def build_agencies_pdf(store_name: str, agencies: list, details: dict) -> bytes:
     return kit.build(story)
 
 
+# --------------------------------------------------------------- Backup cover
+
+def build_backup_cover_pdf(store_name: str, sections: list) -> bytes:
+    """The first page of the one-file backup: what is inside and on which page it starts.
+    sections: [(title, first_page, page_count)]"""
+    kit = _Kit(store_name, "Backup")
+    mm = kit.mm
+    story = _title_block(kit, "EasyStock - Poora Backup", f"{kit.store_name}  |  {now_ist().strftime('%d %b %Y, %I:%M %p')}")
+    story.append(kit.spacer(4))
+    story.append(kit.para("Is ek file me sab kuch hai:", kit.h2))
+    rows = [[kit.para(title, kit.cell_b), str(first), str(count)] for title, first, count in sections]
+    story.append(kit.grid(["Hissa", "Page se shuru", "Pages"], rows, [100 * mm, 40 * mm, 30 * mm], align_right={1, 2}))
+    story.append(kit.spacer(4))
+    story.append(kit.para("Tip: PDF viewer me bookmarks / contents se seedha kisi bhi hisse par ja sakte ho.", kit.note))
+    return kit.build(story)
+
+
 # --------------------------------------------------------------- Products list
 
 def build_products_pdf(store_name: str, products: list) -> bytes:

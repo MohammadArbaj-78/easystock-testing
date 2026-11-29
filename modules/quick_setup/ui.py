@@ -55,16 +55,16 @@ def render_quick_setup_page() -> None:
 
 
 def _render_backup_button(store_id: int) -> None:
-    """One button: the whole record (products, udhar, diary, agencies) as a ZIP of PDFs.
+    """One button: the whole record (products, udhar, diary, agencies) as ONE PDF file.
     Nothing is made until it is pressed; the screen does not reload."""
     store_name = get_current_store_name()              # read here: the file is made in another thread
     try:
         from core import backup
         with st.container(key="qs_backup"):
             st.download_button(
-                "💾 Backup download", data=lambda: backup.build_backup_zip(store_id, store_name),
-                file_name=backup.zip_name(), mime="application/zip", key="qs_backup_btn", on_click="ignore",
-                help="Products, Udhar, Diary aur Agencies ki PDF ek ZIP me.",
+                "💾 Backup download", data=lambda: backup.build_backup(store_id, store_name),
+                file_name=backup.file_name(), mime=backup.mime_type(), key="qs_backup_btn", on_click="ignore",
+                help="Products, Udhar, Diary aur Agencies - sab ek PDF file me.",
             )
     except Exception:
         pass                                           # an old Streamlit without these options: no button

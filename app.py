@@ -12,6 +12,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from config.settings import APP_NAME, LOCALSTORAGE_REFRESH_TOKEN_KEY
+from core import ux_helpers
 from core.database import initialize_database
 from core.session import (
     is_logged_in, get_current_store_name, get_current_owner_name,
@@ -108,6 +109,7 @@ def render_main_app() -> None:
         _render_sidebar_swipe()
         _render_mobile_sidebar_autoclose(selected_page)
         _render_back_button_history(selected_page)
+        ux_helpers.render_mobile_ux()
     _render_no_pull_refresh_css()
 
     # Final stabilization fix: the v2.13.4 "isolation" guard that used to
