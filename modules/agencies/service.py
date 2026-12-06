@@ -21,6 +21,7 @@ def record_bill_from_invoice_header(
     invoice_header: dict,
     image_bytes: bytes = None,
     image_content_type: str = None,
+    extra_images: list = None,
 ) -> dict:
     """Add a bill to the agency ledger from a saved invoice's header
     fields, creating the agency if it doesn't exist yet.
@@ -41,15 +42,27 @@ def record_bill_from_invoice_header(
     invoice_date = str((invoice_header or {}).get("invoice_date") or "").strip()
 
     image_path = None
-    if image_bytes:
+    stored_types = None
+    if image_bytes or extra_images:
+        # A bill can have 2-3 pages (extra_images = [(bytes, content_type)]):
+        # all photos are kept on this ONE bill - see core.bill_pages.
         from core.supabase_storage import upload_invoice_image
-        image_path = upload_invoice_image(store_id, image_bytes, image_content_type)
+        from core.bill_pages import join_values, join_types
+        uploaded = []
+        for data, ctype in [(image_bytes, image_content_type)] + list(extra_images or []):
+            if not data:
+                continue
+            path = upload_invoice_image(store_id, data, ctype)
+            if path:
+                uploaded.append((path, ctype))
+        image_path = join_values([p for p, _ in uploaded])
+        stored_types = join_types([c for _, c in uploaded]) if uploaded else None
 
     agency_id = agencies_repository.find_or_create_agency(store_id, agency_name)
     bill_id = agencies_repository.add_bill(
         store_id, agency_id, invoice_date, grand_total,
         image_path=image_path,
-        image_content_type=image_content_type if image_path else None,
+        image_content_type=stored_types if image_path else None,
     )
 
     return {

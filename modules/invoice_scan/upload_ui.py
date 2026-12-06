@@ -103,6 +103,15 @@ def _render_upload_section() -> None:
     if not uploaded_before:
         st.caption(f"{allowed_display}  •  Max {limit_mb} MB")
 
+    # "Next page" button for a bill printed on 2-3 sheets - right below the
+    # first upload. Drawn here when a review is already open; on the very
+    # first upload the review is created further down, so it is drawn after.
+    page_slot = st.container()
+    page_slot_filled = False
+    if review_service.has_any_session():
+        _render_add_page(page_slot, store_id)
+        page_slot_filled = True
+
     # --- Navigation persistence: show cached review when file_uploader is None ---
     # st.file_uploader returns None when the user navigates away and returns.
     # If a review session exists we render it from cache so the store owner
@@ -154,6 +163,104 @@ def _render_upload_section() -> None:
         review_service.reset_session_for_new_upload()
 
     _render_success_and_preview(uploaded_file, file_hash, result)
+    if not page_slot_filled and review_service.has_any_session():
+        _render_add_page(page_slot, store_id)
+
+
+def _clear_page_error() -> None:
+    from modules.invoice_scan import review_service
+    review_service.set_page_error(None, None)
+
+
+def _render_add_page(slot, store_id: int) -> None:
+    """The "add the next page" button of a multi-page bill, and the
+    handling of the photo chosen with it.
+
+    The button IS a file picker (on a phone it offers the camera), styled
+    as a big button, so one tap opens the camera. The page's medicines are
+    read by Gemini like the first page and added to the SAME review; its
+    photo is kept for the same bill. Nothing is saved until the one Save
+    button. Up to 3 pages."""
+    from modules.invoice_scan import review_service
+    from core.bill_pages import MAX_PAGES
+
+    with slot:
+        pages = review_service.page_count()
+        if pages > 1:
+            st.caption(f"📄 Is bill ke {pages} page add ho chuke hain.")
+        if not review_service.can_add_page():
+            return
+
+        next_no = pages + 1
+        st.markdown(
+            "<style>"
+            ".st-key-invoice_page_adder [data-testid='stFileUploaderDropzone']"
+            "{border:2px dashed #1A7A6E;background:rgba(26,122,110,0.07);"
+            "border-radius:0.9rem;padding:0.7rem 1rem;justify-content:center;}"
+            ".st-key-invoice_page_adder [data-testid='stFileUploaderDropzoneInstructions']{display:none;}"
+            ".st-key-invoice_page_adder [data-testid='stFileUploaderDropzone'] button"
+            "{font-size:0;width:100%;}"
+            ".st-key-invoice_page_adder [data-testid='stFileUploaderDropzone'] button::after"
+            f"{{content:'➕ Page {next_no} ka bill jodo';font-size:1rem;font-weight:600;}}"
+            "</style>",
+            unsafe_allow_html=True,
+        )
+        with st.container(key="invoice_page_adder"):
+            extra = st.file_uploader(
+                f"Page {next_no}",
+                type=["jpg", "jpeg", "png", "pdf"],
+                label_visibility="collapsed",
+                key=f"{review_service.PAGE_UPLOADER_PREFIX}{next_no}",
+            )
+        st.caption(
+            f"Bill {MAX_PAGES} page tak ka ho sakta hai. Agla page yahan se lo - "
+            "ek hi bill banega, Save ek hi baar."
+        )
+        if extra is None:
+            return
+
+        file_hash = review_service.compute_file_hash(extra.getvalue())
+        if review_service.has_page(file_hash):
+            return
+
+        failed = review_service.get_page_error()
+        if failed and failed[0] == file_hash:
+            st.error(failed[1])
+            st.button("🔄 Try Again", key="invoice_page_retry", on_click=_clear_page_error)
+            return
+
+        try:
+            process_invoice_upload(extra, store_id)
+        except ValidationError as error:
+            st.error(str(error))
+            return
+
+        with st.spinner(f"Page {next_no} padh raha hoon ......."):
+            try:
+                ocr_result = extract_medicines_from_file(extra)
+                log_api_request(
+                    store_id, "gemini_invoice_scan", "success",
+                    model=ocr_result.get("model"),
+                    duration_seconds=ocr_result.get("extraction_time_seconds"),
+                )
+            except (GeminiAPIError, OCRError) as exc:
+                log_api_request(store_id, "gemini_invoice_scan", "error", error_message=str(exc))
+                message = f"⚠️ Page {next_no} nahi pada ja saka: {exc}"
+                review_service.set_page_error(file_hash, message)
+                st.error(message)
+                st.button("🔄 Try Again", key="invoice_page_retry", on_click=_clear_page_error)
+                return
+
+        review_service.add_page(
+            file_hash=file_hash,
+            filename=extra.name,
+            medicines=ocr_result["medicines"],
+            ocr_metadata={"extraction_time_seconds": ocr_result.get("extraction_time_seconds")},
+            invoice_header=ocr_result.get("invoice_header"),
+            image_bytes=extra.getvalue(),
+            image_content_type=_guess_content_type(extra.name),
+        )
+    st.rerun()
 
 
 def _render_empty_state() -> None:

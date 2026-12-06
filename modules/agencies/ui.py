@@ -19,6 +19,7 @@ from core.cache_utils import get_cache_epoch, bump_cache_epoch
 import html
 
 from core.supabase_storage import get_invoice_image_urls
+from core import bill_pages
 # The medicine rows inside an agency are the Products screen's own rows
 # (same summary line, same Edit / Delete) - reused, not copied.
 from modules.products.ui import _render_product_row
@@ -158,10 +159,9 @@ def render_agencies_page() -> None:
 
     all_details = _get_all_agency_details_cached(store_id, get_cache_epoch(store_id))
     photo_paths = tuple(sorted({
-        bill["image_path"]
+        path
         for detail in all_details.values()
-        for bill in detail["bills"]
-        if bill.get("image_path")
+        for path in bill_pages.all_paths(detail["bills"])
     }))
     image_urls = _get_bill_image_urls_cached(photo_paths) if photo_paths else {}
 
@@ -396,21 +396,31 @@ def _render_bill_row(bill: dict, image_urls: dict = None) -> None:
     Bills saved before the photo-storage feature existed simply have no
     image_path, so the expander just shows "No photo saved"."""
     label = bill["invoice_date"] or "(no date on bill)"
+    pages = bill_pages.split_pages(bill.get("image_path"), bill.get("image_content_type"))
     summary = f"🧾 {label}  •  ₹{bill['grand_total']:,.2f}"
+    if len(pages) > 1:
+        summary += f"  •  📄 {len(pages)} page"      # ONE bill, printed on several pages
 
     with st.expander(summary):
-        image_path = bill.get("image_path")
-        if not image_path:
+        if not pages:
             st.caption("No photo saved for this bill.")
             return
 
+        for number, (image_path, content_type) in enumerate(pages, start=1):
+            if len(pages) > 1:
+                st.markdown(f"**📄 Page {number} / {len(pages)}**")
+            _render_bill_page(image_path, content_type, image_urls)
+
+
+def _render_bill_page(image_path: str, content_type: str, image_urls: dict = None) -> None:
+    """One photo (page) of a bill, inside its expander."""
+    if True:
         image_url = (image_urls or {}).get(image_path)
         if not image_url:
             st.caption("Could not load the photo right now. Please try again later.")
             return
 
-        content_type = bill.get("image_content_type") or ""
-        if content_type == "application/pdf":
+        if (content_type or "") == "application/pdf":
             st.markdown(f"[Open bill PDF]({image_url})")
         else:
             # st.image()'s own fullscreen viewer doesn't support

@@ -105,6 +105,7 @@ def initialise_review_session(
         },
         "image_bytes": image_bytes,
         "image_content_type": image_content_type,
+        "extra_pages": [],          # page 2 / 3 of the same bill (see add_page)
         "save_result": None,
     }
 
@@ -176,6 +177,7 @@ def clear_session() -> None:
     # Remove the file uploader widget key so it resets to empty.
     st.session_state.pop("invoice_file_uploader", None)
     _clear_review_widget_keys()
+    _clear_page_uploader_keys()
 
 
 def reset_session_for_new_upload() -> None:
@@ -207,6 +209,111 @@ def reset_session_for_new_upload() -> None:
     """
     st.session_state.pop(_SESSION_KEY, None)
     _clear_review_widget_keys()
+    _clear_page_uploader_keys()
+
+
+# ---------------------------------------------------------------------------
+# Multi-page bills (a bill printed on 2-3 sheets)
+# ---------------------------------------------------------------------------
+
+PAGE_UPLOADER_PREFIX = "invoice_file_uploader_p"
+
+
+def _clear_page_uploader_keys() -> None:
+    """Forget the "next page" uploaders (their keys carry the page number)."""
+    for key in [k for k in list(st.session_state.keys()) if str(k).startswith(PAGE_UPLOADER_PREFIX)]:
+        del st.session_state[key]
+
+
+def page_count() -> int:
+    """Pages of the bill added so far (0 = no review session)."""
+    session = st.session_state.get(_SESSION_KEY)
+    if not session:
+        return 0
+    return 1 + len(session.get("extra_pages") or [])
+
+
+def can_add_page() -> bool:
+    """Another page may be added: a review is open, it is not saved yet
+    (a saved bill is final) and the 3-page limit is not reached."""
+    from core.bill_pages import MAX_PAGES
+    session = st.session_state.get(_SESSION_KEY)
+    if not session or session.get("save_result"):
+        return False
+    return page_count() < MAX_PAGES
+
+
+def has_page(file_hash: str) -> bool:
+    """True if a file with this hash is already one of the pages."""
+    session = st.session_state.get(_SESSION_KEY)
+    if not session:
+        return False
+    if session.get("file_hash") == file_hash:
+        return True
+    return any(p.get("file_hash") == file_hash for p in session.get("extra_pages") or [])
+
+
+def get_extra_images() -> list:
+    """[(bytes, content_type)] of page 2 / 3, in order."""
+    session = st.session_state.get(_SESSION_KEY) or {}
+    return [(p.get("image_bytes"), p.get("image_content_type")) for p in session.get("extra_pages") or []]
+
+
+def add_page(file_hash, filename, medicines, ocr_metadata=None, invoice_header=None,
+             image_bytes=None, image_content_type=None) -> None:
+    """Add the next page of the SAME bill to the open review: its
+    medicines go below the existing ones, its photo is kept for the bill,
+    and the bill details are completed from it - an empty detail is filled
+    in, and the grand total is taken from the new page when it has one
+    (the total is printed on the last page). Nothing is saved yet; the one
+    Save button saves the whole bill."""
+    session = st.session_state.get(_SESSION_KEY)
+    if session is None or has_page(file_hash):
+        return
+
+    new_rows = copy.deepcopy(medicines)
+    for row in new_rows:
+        row.setdefault("_row_id", uuid.uuid4().hex)
+    session["medicines"] = validate_medicines(list(session.get("medicines") or []) + new_rows)
+
+    header = session.setdefault("invoice_header", {})
+    for field in INVOICE_HEADER_FIELDS:
+        new_value = str((invoice_header or {}).get(field) or "").strip()
+        if not new_value:
+            continue
+        if field == "grand_total" or not str(header.get(field) or "").strip():
+            if header.get(field) != new_value:
+                header[field] = new_value
+                # the text box shows its own remembered value: drop it so it
+                # shows the completed one (it is not drawn yet in this run)
+                st.session_state.pop(f"review_header_{field}", None)
+
+    meta = session.setdefault("ocr_metadata", {})
+    meta["medicine_count"] = len(session["medicines"])
+    old_time = meta.get("extraction_time_seconds")
+    new_time = (ocr_metadata or {}).get("extraction_time_seconds")
+    if isinstance(old_time, (int, float)) and isinstance(new_time, (int, float)):
+        meta["extraction_time_seconds"] = round(old_time + new_time, 2)
+
+    session.setdefault("extra_pages", []).append({
+        "file_hash": file_hash,
+        "source_file": filename,
+        "image_bytes": image_bytes,
+        "image_content_type": image_content_type,
+    })
+
+
+def get_page_error():
+    """(file_hash, message) of the page whose reading failed, or None."""
+    session = st.session_state.get(_SESSION_KEY) or {}
+    return session.get("page_error")
+
+
+def set_page_error(file_hash, message) -> None:
+    session = st.session_state.get(_SESSION_KEY)
+    if session is not None:
+        session["page_error"] = (file_hash, message) if file_hash else None
+
 
 def get_invoice_header() -> dict:
     """Return the current (editable) invoice header: agency_name,
@@ -396,6 +503,7 @@ def save_invoice_medicines(store_id: int) -> dict:
                 invoice_header,
                 image_bytes=session.get("image_bytes"),
                 image_content_type=session.get("image_content_type"),
+                extra_images=get_extra_images(),
             )
             settings_future = pool.submit(invoice_saves_real_quantity, store_id)
             terms = []
@@ -423,6 +531,7 @@ def save_invoice_medicines(store_id: int) -> dict:
                 invoice_header,
                 image_bytes=session.get("image_bytes"),
                 image_content_type=session.get("image_content_type"),
+                extra_images=get_extra_images(),
             )
     finally:
         if pool is not None:
