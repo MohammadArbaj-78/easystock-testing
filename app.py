@@ -74,7 +74,7 @@ def render_main_app() -> None:
         # nothing is locked or charged by this choice).
         st.selectbox(
             "Plan",
-            ["🆓 Free Trial", "₹299 • Basic", "₹499 • Standard", "₹699 • Advance"],
+            ["🆓 Free Trial", "₹299 • Basic", "₹499 • Standard", "₹799 • Premium"],
             index=0,
             key="store_plan_choice",
             label_visibility="collapsed",
