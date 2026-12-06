@@ -205,7 +205,7 @@ def _render_invoice_header() -> None:
                     label,
                     value=header.get(field_key, ""),
                     placeholder=placeholder,
-                    key=f"review_header_{field_key}",
+                    key=f"review_header_{field_key}_v{review_service.get_header_version()}",
                 )
             if new_value != header.get(field_key, ""):
                 review_service.update_invoice_header(field_key, new_value)

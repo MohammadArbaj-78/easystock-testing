@@ -277,16 +277,31 @@ def add_page(file_hash, filename, medicines, ocr_metadata=None, invoice_header=N
     session["medicines"] = validate_medicines(list(session.get("medicines") or []) + new_rows)
 
     header = session.setdefault("invoice_header", {})
+    changed = False
     for field in INVOICE_HEADER_FIELDS:
         new_value = str((invoice_header or {}).get(field) or "").strip()
         if not new_value:
             continue
-        if field == "grand_total" or not str(header.get(field) or "").strip():
-            if header.get(field) != new_value:
-                header[field] = new_value
-                # the text box shows its own remembered value: drop it so it
-                # shows the completed one (it is not drawn yet in this run)
-                st.session_state.pop(f"review_header_{field}", None)
+        old_value = str(header.get(field) or "").strip()
+        if field == "grand_total":
+            # no total yet -> take this page's; a total already there ->
+            # this page's total is added to it (the bill's pages are merged)
+            old_amount, new_amount = parse_amount(old_value), parse_amount(new_value)
+            if old_amount is not None and new_amount is not None:
+                new_value = f"{old_amount + new_amount:.2f}"
+            elif old_amount is not None:
+                continue
+            elif new_amount is not None:
+                new_value = f"{new_amount:.2f}"
+        elif old_value:
+            continue
+        if old_value != new_value:
+            header[field] = new_value
+            changed = True
+    if changed:
+        # the Bill Details text boxes remember what they showed: a new key
+        # version makes them show the completed values
+        session["header_version"] = int(session.get("header_version") or 0) + 1
 
     meta = session.setdefault("ocr_metadata", {})
     meta["medicine_count"] = len(session["medicines"])
@@ -301,6 +316,19 @@ def add_page(file_hash, filename, medicines, ocr_metadata=None, invoice_header=N
         "image_bytes": image_bytes,
         "image_content_type": image_content_type,
     })
+
+
+def get_header_version() -> int:
+    """Changes whenever a new page completed the bill details (see add_page)."""
+    session = st.session_state.get(_SESSION_KEY) or {}
+    return int(session.get("header_version") or 0)
+
+
+def last_page_name() -> str:
+    """File name of the page added last ('' if there is no session)."""
+    session = st.session_state.get(_SESSION_KEY) or {}
+    extra = session.get("extra_pages") or []
+    return (extra[-1].get("source_file") if extra else session.get("source_file")) or ""
 
 
 def get_page_error():

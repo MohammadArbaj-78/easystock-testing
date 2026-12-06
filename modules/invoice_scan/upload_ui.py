@@ -221,6 +221,7 @@ def _render_add_page(slot, store_id: int) -> None:
 
         file_hash = review_service.compute_file_hash(extra.getvalue())
         if review_service.has_page(file_hash):
+            st.info("Ye page pehle hi add ho chuka hai.")
             return
 
         failed = review_service.get_page_error()
@@ -277,9 +278,15 @@ def _render_success_and_preview(uploaded_file, file_hash: str, result: dict) -> 
         file_hash:     SHA-256 hex digest of the uploaded file bytes.
         result: The dict returned by process_invoice_upload().
     """
-    st.success(
-        f"✅ '{result['original_name']}' uploaded successfully and saved securely."
-    )
+    from modules.invoice_scan import review_service
+    pages = review_service.page_count()
+    if pages > 1:
+        # a later page was added: the success line is about THAT page
+        st.success(f"✅ Page {pages} ('{review_service.last_page_name()}') add ho gaya - bill ke {pages} page jud gaye.")
+    else:
+        st.success(
+            f"✅ '{result['original_name']}' uploaded successfully and saved securely."
+        )
 
     st.divider()
     st.markdown("**Preview**")
