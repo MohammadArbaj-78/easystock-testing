@@ -70,6 +70,15 @@ def render_main_app() -> None:
     with st.sidebar:
         st.markdown(f"### {get_current_store_name()}")
         st.caption(f"Owner: {get_current_owner_name()}")
+        # Plan picker (display only for now: everyone is on the Free Trial and
+        # nothing is locked or charged by this choice).
+        st.selectbox(
+            "Plan",
+            ["🆓 Free Trial", "₹299 • Basic", "₹499 • Standard", "₹699 • Advance"],
+            index=0,
+            key="store_plan_choice",
+            label_visibility="collapsed",
+        )
         st.divider()
         selected_page = st.radio("Navigate", list(NAV_PAGES.keys()), label_visibility="collapsed")
         st.divider()

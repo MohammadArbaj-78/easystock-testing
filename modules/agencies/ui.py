@@ -406,10 +406,17 @@ def _render_bill_row(bill: dict, image_urls: dict = None) -> None:
             st.caption("No photo saved for this bill.")
             return
 
-        for number, (image_path, content_type) in enumerate(pages, start=1):
-            if len(pages) > 1:
+        if len(pages) == 1:
+            _render_bill_page(pages[0][0], pages[0][1], image_urls)
+            return
+        # 2-3 pages of ONE bill: side by side, left to right (on a narrow phone
+        # screen Streamlit puts them one below the other automatically)
+        for column, (number, (image_path, content_type)) in zip(
+            st.columns(len(pages)), enumerate(pages, start=1)
+        ):
+            with column:
                 st.markdown(f"**📄 Page {number} / {len(pages)}**")
-            _render_bill_page(image_path, content_type, image_urls)
+                _render_bill_page(image_path, content_type, image_urls)
 
 
 def _render_bill_page(image_path: str, content_type: str, image_urls: dict = None) -> None:

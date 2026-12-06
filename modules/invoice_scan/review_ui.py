@@ -327,7 +327,10 @@ def _render_table_scroll_css() -> None:
                   border-radius: 0.5rem; white-space: nowrap; overflow: hidden; font-size: 0.875rem;
                   background: var(--secondary-background-color, #f0ece1); }
         .rv-net-changed { font-weight: 700; color: #1A7A6E; }
-        @media (max-width: 768px) {
+        /* Same fixed column widths + sideways scroll on every screen: on a laptop
+           the page is a narrow centred column, so 10 boxes + the delete button
+           were squeezed (tiny boxes, cut-off dustbin). min-width:1px = always. */
+        @media (min-width: 1px) {
             .st-key-review_table_scroll {
                 overflow-x: auto;
                 -webkit-overflow-scrolling: touch;
