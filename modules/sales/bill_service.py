@@ -167,6 +167,19 @@ def bill_message(store_name: str, lines: list, customer: dict = None) -> str:
     return "\n".join(parts)
 
 
+def bill_rows(lines: list) -> list:
+    """The bill's lines as plain rows for the PDF."""
+    return [
+        {
+            "name": line["name"],
+            "qty": quantity_text(line),
+            "mrp": line_mrp_text(line).replace("₹", "Rs. "),
+            "amount": line_amount(line),
+        }
+        for line in lines
+    ]
+
+
 def same_medicine(line: dict, kind: str, name: str) -> bool:
     return line["kind"] == kind and name_matching.normalized_name(line["name"]) == name_matching.normalized_name(name)
 

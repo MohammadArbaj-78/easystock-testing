@@ -513,6 +513,41 @@ def build_products_pdf(store_name: str, products: list) -> bytes:
     return kit.build(story)
 
 
+def build_bill_pdf(store_name: str, rows: list, total: float, customer: dict = None, dl_number: str = "") -> bytes:
+    """One customer bill (Sales) as a PDF to send on WhatsApp.
+
+    rows: [{"name", "qty" (text), "mrp" (text), "amount" (number)}], total: number,
+    customer: {"name", "mobile", "doctor", "address"} - whatever is empty is left out.
+    """
+    kit = _Kit(store_name, "Bill")
+    mm = kit.mm
+    customer = customer or {}
+    story = _title_block(kit, kit.store_name, f"Bill  |  {now_ist().strftime('%d %b %Y, %I:%M %p')}")
+    if str(dl_number or "").strip():
+        story.append(kit.para(f"DL No: {str(dl_number).strip()}", kit.sub))
+    details = [
+        (label, str(customer.get(key) or "").strip())
+        for label, key in (("Customer", "name"), ("Mobile", "mobile"), ("Doctor", "doctor"), ("Address", "address"))
+    ]
+    for label, value in details:
+        if value:
+            story.append(kit.para(f"{label}: {value}", kit.note))
+    story.append(kit.spacer(4))
+    body = [
+        [str(i), kit.para(r.get("name") or "", kit.cell_b), str(r.get("qty") or ""),
+         str(r.get("mrp") or "-"), f"{float(r.get('amount') or 0):,.2f}"]
+        for i, r in enumerate(rows, 1)
+    ]
+    story.append(kit.grid(
+        ["#", "Medicine", "Qty", "MRP", "Amount (Rs.)"], body,
+        [10 * mm, 74 * mm, 30 * mm, 30 * mm, 36 * mm],
+        total_row=["", "Total", "", "", f"{float(total or 0):,.2f}"], align_right={4},
+    ))
+    story.append(kit.spacer(6))
+    story.append(kit.para("Dhanyavaad!", kit.note))
+    return kit.build(story)
+
+
 # ------------------------------------------------------------------ the button
 
 _BUTTON_CSS = """

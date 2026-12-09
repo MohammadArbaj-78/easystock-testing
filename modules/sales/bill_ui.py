@@ -1060,6 +1060,40 @@ def _render_bill_form(store_id: int, lines: list) -> None:
     if st.button("🖨️ Print", key="bill_print", type="primary", use_container_width=True):
         _sell_and_print(store_id, lines, details, seal_uri, store_name, dl_number)
     _render_share_buttons(store_name, lines, details)
+    _render_share_file(store_name, lines, details, dl_number)
+
+
+@st.cache_data(show_spinner=False, max_entries=20)
+def _bill_pdf_cached(store_name: str, rows_json: str, total: float, details_json: str, dl_number: str) -> bytes:
+    """The bill PDF - made once per distinct bill, not on every redraw."""
+    from core import pdf_export
+    return pdf_export.build_bill_pdf(
+        store_name, json.loads(rows_json), total, json.loads(details_json), dl_number,
+    )
+
+
+def _render_share_file(store_name: str, lines: list, details: dict, dl_number: str = "") -> None:
+    """"Bill PDF bhejo": the bill as a PDF file goes through the phone's own
+    share sheet - the owner picks WhatsApp (and the customer's chat) there.
+    Best effort: if the PDF cannot be made the other buttons are unaffected."""
+    from core import share_file
+    try:
+        pdf = _bill_pdf_cached(
+            store_name,
+            json.dumps(bill_service.bill_rows(lines), sort_keys=True),
+            bill_service.bill_total(lines),
+            json.dumps({k: str(v or "") for k, v in details.items()}, sort_keys=True),
+            str(dl_number or ""),
+        )
+    except Exception:
+        st.caption("Bill PDF abhi nahi ban saka - upar wale text bill se bhejo.")
+        return
+    share_file.render_share_button(
+        "📄 Bill PDF bhejo (WhatsApp)", pdf, f"Bill_{time.strftime('%d-%m-%Y')}.pdf",
+        "application/pdf", f"{store_name} - Bill", key="bill_share_file",
+    )
+    st.caption("Dabane par phone ka share menu khulega - usme WhatsApp chuno aur customer ko bhejo. "
+               "Computer par PDF download ho jayega.")
 
 
 _SHARE_CSS = """
