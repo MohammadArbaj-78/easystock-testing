@@ -51,6 +51,8 @@ def render_daily_sales_page() -> None:
     title = "Aaj" if kind == "day" and picked == today else report["label"]
     st.markdown(f"**{html.escape(title)}**" + (f"  ·  {report['label']}" if title == "Aaj" else ""))
 
+    if not report["line_count"] and report.get("received"):
+        st.success(f"📥 Purane udhar ka paisa mila: {_money(report['received'])}  ·  Galla {_money(report['galla'])}")
     if kind == "day" and not report["line_count"] and report["old_rows"]:
         _render_old_rows(report["old_rows"])
         return
@@ -65,13 +67,15 @@ def render_daily_sales_page() -> None:
         unknown = report["margin_unknown_lines"]
         margin_note = f"{unknown} dawai ka rate pata nahi" if unknown else ""
     cards = [
-        _card("💰 Galla (hath me aaya)", _money(report["galla"]), "bikri - udhar", "#1A7A6E"),
+        _card("💰 Galla (hath me aaya)", _money(report["galla"]), "bikri - udhar + wasooli" if report.get("received") else "bikri - udhar", "#1A7A6E"),
         _card("🧾 Kul bikri", _money(report["sales"])),
         _card("📈 Margin", margin_value, margin_note),
         _card("💊 Dawai (lines)", str(report["line_count"])),
     ]
     if report["credit"]:
         cards.append(_card("📒 Udhar diya", _money(report["credit"]), "", "#C62828"))
+    if report.get("received"):
+        cards.append(_card("📥 Udhar wasooli", _money(report["received"]), "purana udhar wapas mila", "#1A7A6E"))
     st.markdown(
         "<div style='display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0 10px 0;'>"
         + "".join(cards) + "</div>",

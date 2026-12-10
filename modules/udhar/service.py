@@ -97,7 +97,7 @@ def add_entry(store_id: int, customer_id: int, kind: str, amount, note="", entry
         return {"status": "no_customer"}
     when = entry_date or today_ist()
     when_text = when.isoformat() if hasattr(when, "isoformat") else str(when)
-    text = name_matching.clean_spaces(note)[:200] or None
+    text = name_matching.clean_spaces(note)[:600] or None
     repository.add_entry(store_id, customer_id, kind, value, text, when_text)
     return {"status": "added", "amount": value}
 

@@ -62,6 +62,8 @@ _LAST_BILL = "sales_bill_last"
 # medicine's pack is not known and the owner presses Tablet.
 _COMMON_PACKS = (10, 15, 14, 28, 3, 5, 6, 4, 21, 30, 50, 100, 8, 12, 20, 7)
 _PACK_FLASH_MS = 1000
+_UDHAR_OPEN = "sales_bill_udhar_open"
+_UDHAR_FLASH = "sales_bill_udhar_flash"
 _DETAIL_KEYS = ("bill_customer_name", "bill_customer_mobile", "bill_customer_doctor", "bill_customer_address")
 
 
@@ -88,6 +90,7 @@ def render_bill_mode(store_id: int) -> bool:
     _inject_mrp_keypad_script()
     lines = st.session_state.setdefault(_LINES, [])
     _show_flash()
+    _show_udhar_flash()
     _show_print()
     _render_search(store_id)
     _render_bill_body(store_id)
@@ -1068,6 +1071,7 @@ def _render_bill_form(store_id: int, lines: list) -> None:
     if st.button("🖨️ Print", key="bill_print", type="primary", use_container_width=True):
         _sell_and_print(store_id, lines, details, seal_uri, store_name, dl_number, address)
     _render_share_buttons(store_name, lines, details)
+    _render_udhar_section(store_id, lines, details, store_name)
     _render_share_file(store_name, lines, details, dl_number, address)
 
 
@@ -1149,6 +1153,121 @@ def _render_share_buttons(store_name: str, lines: list, details: dict) -> None:
             st.link_button("✉️ SMS bill", sms, use_container_width=True)
     st.caption("Ye sirf bill ka message bhejta hai. Dawai bechne (stock kam karne) ke liye Print dabao. "
                "Keypad wale phone par WhatsApp nahi hota - uske liye SMS bill dabao.")
+
+
+def _toggle_udhar() -> None:
+    st.session_state[_UDHAR_OPEN] = not st.session_state.get(_UDHAR_OPEN, False)
+
+
+def _render_udhar_section(store_id: int, lines: list, details: dict, store_name: str) -> None:
+    """"📒 Udhar" under the WhatsApp / SMS buttons: the bill is sold on credit and
+    written in Udhar Khata with everything the customer took (what, how much,
+    when). An existing customer is picked, or a new one is added with name and
+    mobile. Part of the money may be received now."""
+    from modules.sales import udhar_bill
+    from modules.udhar import service as udhar_service
+
+    opened = st.session_state.get(_UDHAR_OPEN, False)
+    st.button("📒 Udhar (bill udhar me likho)" if not opened else "✖ Udhar band karo",
+              key="bill_udhar_toggle", use_container_width=True, on_click=_toggle_udhar)
+    if not opened:
+        return
+
+    total = bill_service.bill_total(lines)
+    try:
+        customers = udhar_service.get_customers(store_id)
+    except Exception:
+        customers = []
+    typed = udhar_service.normalize_mobile(details.get("mobile")) if details.get("mobile") else None
+    labels = ["➕ Naya customer"] + [
+        f"{c['name']} • {c['mobile']} • baaki {_money(max(c['balance'], 0))}" for c in customers
+    ]
+    default = 0
+    for index, row in enumerate(customers, start=1):
+        if typed and row["mobile"] == typed:
+            default = index
+    with st.container(border=True):
+        choice = st.selectbox("Kiska udhar?", labels, index=default, key="bill_udhar_customer")
+        position = labels.index(choice)
+        if position == 0:
+            customer = {
+                "customer_id": udhar_bill.NEW_CUSTOMER,
+                "name": st.text_input("Customer ka naam", value=str(details.get("name") or ""), key="bill_udhar_name"),
+                "mobile": st.text_input("Mobile number (WhatsApp ke liye)", value=str(details.get("mobile") or ""),
+                                        key="bill_udhar_mobile", max_chars=15),
+            }
+        else:
+            customer = {"customer_id": customers[position - 1]["customer_id"]}
+        paid_text = st.text_input("Abhi kitna mila? (zaroori nahi)", key="bill_udhar_paid", placeholder="0")
+        checked = udhar_bill.check(lines, customer, paid_text)
+        if "error" in checked:
+            st.caption(f"⚠️ {checked['error']}")
+        else:
+            st.markdown(f"Bill {_money(total)}  •  mila {_money(checked['paid'])}  •  **udhar me jayega {_money(total - checked['paid'])}**")
+        if st.button("✅ Udhar likho aur bill becho", key="bill_udhar_confirm", type="primary",
+                     use_container_width=True, disabled="error" in checked):
+            _sell_on_udhar(store_id, store_name, lines, details, customer, checked["paid"])
+
+
+def _sell_on_udhar(store_id: int, store_name: str, lines: list, details: dict, customer: dict, paid: float) -> None:
+    """Sell the bill on credit (modules/sales/udhar_bill.py does it) and show
+    the result. The blocks stay on the screen marked Sold, like after Print."""
+    from modules.sales import udhar_bill
+    missing = [line["name"] for line in lines if bill_service.to_number(line.get("mrp")) <= 0]
+    if missing:
+        st.toast("⚠️ MRP daalo: " + ", ".join(missing), icon="⚠️")
+        return
+    names = {line["id"]: line["name"] for line in lines}
+    result = udhar_bill.sell_on_udhar(store_id, store_name, lines, details, customer, paid)
+    if result.get("error") and not result["sold"]:
+        st.error(f"❌ {result['error']}")
+        return
+    sold_ids = set(result["sold"])
+    for line in lines:
+        if line["id"] in sold_ids:
+            line["sold"] = True
+    st.session_state[_FORM_OPEN] = False
+    st.session_state[_UDHAR_OPEN] = False
+    for key in ("bill_udhar_customer", "bill_udhar_name", "bill_udhar_mobile", "bill_udhar_paid"):
+        st.session_state.pop(key, None)
+    if len(sold_ids) == len(lines):
+        st.session_state["bill_reset_customer"] = True
+    st.session_state[_UDHAR_FLASH] = {
+        "customer": result["customer"],
+        "total": result.get("total", 0), "paid": result.get("paid", 0), "credit": result.get("credit", 0),
+        "balance": result.get("balance", 0), "entry_ok": result.get("entry_ok", False),
+        "whatsapp": result.get("whatsapp"), "sms": result.get("sms"),
+        "errors": [f"{names[line_id]}: {message}" for line_id, message in result["failed"].items()],
+    }
+    bump_cache_epoch(store_id)
+    st.rerun()
+
+
+def _show_udhar_flash() -> None:
+    """After an Udhar sale: what was written, and the buttons that send the
+    bill to the customer (WhatsApp opens his chat with the bill ready)."""
+    flash = st.session_state.pop(_UDHAR_FLASH, None)
+    if not flash:
+        return
+    customer = flash["customer"]
+    if flash["entry_ok"]:
+        st.success(
+            f"✅ Bill bik gaya aur {customer['name']} ke khate me udhar {_money(flash['credit'])} likh diya. "
+            f"Kul baaki: {_money(flash['balance'])}."
+        )
+    else:
+        st.error(
+            f"⚠️ Dawai bik gayi par udhar khate me nahi likha ja saka. "
+            f"Udhar Khata me {customer['name']} ke naam {_money(flash['credit'])} haath se likh lo."
+        )
+    for message in flash["errors"]:
+        st.error(f"❌ {message}")
+    if flash.get("whatsapp"):
+        left, right = st.columns(2)
+        with left:
+            st.link_button("💬 Customer ko WhatsApp bhejo", flash["whatsapp"], use_container_width=True)
+        with right:
+            st.link_button("✉️ SMS bhejo", flash["sms"], use_container_width=True)
 
 
 def _sell_and_print(store_id: int, lines: list, details: dict, seal_uri, store_name: str, dl_number: str = "", address: str = "") -> None:

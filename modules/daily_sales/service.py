@@ -86,12 +86,37 @@ def build_report(store_id: int, kind: str, anchor: date) -> dict:
     start_utc, end_utc = timefmt.day_bounds_utc(first, last)
     records = repository.get_records(store_id, start_utc, end_utc)
     report = summarize(records, kind)
+    received = _udhar_received(store_id, first, last)
+    report["received"] = received                    # old udhar paid back in this period
+    report["galla"] = round(report["galla"] + received, 2)
     report.update({"label": label, "first": first, "last": last, "kind": kind})
     if not records:
         report["old_rows"] = _old_rows(store_id, start_utc, end_utc)
     else:
         report["old_rows"] = []
     return report
+
+
+def _udhar_received(store_id: int, first: date, last: date) -> float:
+    """"Paise mile" entries of Udhar Khata dated in the period: the money of
+    old udhar coming back. (The part a customer pays AT the bill is never an
+    entry - it is already inside the bill's galla.)"""
+    try:
+        from modules.udhar import repository as udhar_repository
+        from modules.udhar import service as udhar_service
+        total = 0.0
+        for entry in udhar_repository.list_all_entries(store_id):
+            if entry.get("kind") != udhar_service.KIND_GOT:
+                continue
+            try:
+                when = date.fromisoformat(str(entry.get("entry_date"))[:10])
+            except ValueError:
+                continue
+            if first <= when <= last:
+                total += float(entry.get("amount") or 0)
+        return round(total, 2)
+    except Exception:
+        return 0.0
 
 
 def _old_rows(store_id: int, start_utc, end_utc) -> list:
