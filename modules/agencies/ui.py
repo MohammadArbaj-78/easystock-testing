@@ -323,7 +323,22 @@ def _render_agency_detail(store_id: int, agency: dict, detail: dict = None, imag
         st.caption("No bills recorded yet.")
         return
 
-    for bill in detail["bills"]:
+    bills = detail["bills"]
+    if len(bills) > 1:
+        # Optional: pick a date and that date's bills come to the top (the rest
+        # stay below, nothing is hidden) - no scrolling through a long list.
+        picked = st.date_input(
+            "📅 Is date ke bill upar lao (zaroori nahi)", value=None, format="DD/MM/YYYY",
+            key=f"agency_bill_date_{agency_id}",
+        )
+        if picked:
+            bills, found = agencies_service.bills_of_date_first(bills, picked)
+            if found:
+                st.caption(f"📅 {picked.strftime('%d %b %Y')} ke {found} bill sabse upar hain.")
+            else:
+                st.caption(f"{picked.strftime('%d %b %Y')} ka koi bill nahi mila - baaki bills neeche hain.")
+
+    for bill in bills:
         _render_bill_row(bill, image_urls or {})
 
 

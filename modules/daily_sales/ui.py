@@ -47,7 +47,12 @@ def render_daily_sales_page() -> None:
     kind = _KINDS[choice]
     picked = st.date_input("Date chuno", value=today, max_value=today, key="hisaab_date", format="DD/MM/YYYY")
 
-    report = _report_cached(store_id, kind, picked.isoformat(), get_cache_epoch(store_id))
+    try:
+        report = _report_cached(store_id, kind, picked.isoformat(), get_cache_epoch(store_id))
+    except Exception:
+        st.warning("Hisaab abhi load nahi ho saka. Supabase me daily_sales_setup.sql ek baar chalaya hai? "
+                   "Bikri aur bill pehle ki tarah chal rahe hain.")
+        return
     title = "Aaj" if kind == "day" and picked == today else report["label"]
     st.markdown(f"**{html.escape(title)}**" + (f"  ·  {report['label']}" if title == "Aaj" else ""))
 

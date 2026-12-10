@@ -378,6 +378,16 @@ def apply_total_edit(store_id: int, agency_id: int, old_billed, old_paid, new_bi
     return {"status": "saved", "billed": plan["billed"], "paid": plan["paid"]}
 
 
+def bills_of_date_first(bills: list, day) -> tuple:
+    """(bills with the ones dated `day` first, how many were dated `day`).
+    Both parts keep their current order; nothing is removed. A bill whose
+    date cannot be read is never counted as a match."""
+    from core.date_text import parse_loose_date
+    match = [b for b in bills if parse_loose_date(b.get("invoice_date")) == day]
+    rest = [b for b in bills if parse_loose_date(b.get("invoice_date")) != day]
+    return match + rest, len(match)
+
+
 def merge_target(selected: list, details: dict) -> int:
     """Which of the selected agencies stays when they are merged: the one with
     the most bills + payments (first in the list when equal)."""
