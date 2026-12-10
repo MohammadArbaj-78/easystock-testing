@@ -177,6 +177,38 @@ _HEADER_WIDGETS = [
 ]
 
 
+@st.cache_data(show_spinner=False, ttl=120)
+def _agency_names_cached(store_id: int, _epoch: int) -> list:
+    from modules.agencies import service as agencies_service
+    return [row["agency_name"] for row in agencies_service.get_agencies_with_balance(store_id)]
+
+
+def _accept_agency(name: str) -> None:
+    review_service.apply_header_value("agency_name", name)
+
+
+def _render_agency_suggestions(typed: str) -> None:
+    """"Kya ye agency hai?" - when the name read from the bill is only PART of
+    an agency the store already has, offer it. Tapping a name uses it, so the
+    bill goes to the existing ledger instead of opening a new one. Nothing is
+    changed unless the owner taps."""
+    if not str(typed or "").strip():
+        return
+    try:
+        from core.cache_utils import get_cache_epoch
+        from core.name_matching import suggest_agency_names
+        from core.session import get_current_store_id
+        store_id = get_current_store_id()
+        names = suggest_agency_names(typed, _agency_names_cached(store_id, get_cache_epoch(store_id)))
+    except Exception:
+        return                      # a suggestion is a help only - never break the review
+    if not names:
+        return
+    st.caption("🔎 Kya ye aapki purani agency hai? Tap karo to wahi ledger me judega, nahi to nayi agency banegi:")
+    for number, name in enumerate(names):
+        st.button(f"✅ {name}", key=f"review_agency_suggest_{number}", on_click=_accept_agency, args=(name,))
+
+
 def _render_invoice_header() -> None:
     """Render the editable bill-level details (agency name, grand total,
     bill number, bill date) above the medicine table.
@@ -209,6 +241,8 @@ def _render_invoice_header() -> None:
                 )
             if new_value != header.get(field_key, ""):
                 review_service.update_invoice_header(field_key, new_value)
+
+    _render_agency_suggestions(review_service.get_invoice_header().get("agency_name", ""))
 
     for message in review_service.validate_invoice_header(
         review_service.get_invoice_header()

@@ -1,17 +1,17 @@
 """
 Multi-page bills.
 
-One bill can be printed on 2-3 sheets. The bill stays ONE row in the
+One bill can be printed on 2-5 sheets. The bill stays ONE row in the
 agency ledger; its photos are kept in the same two columns as before
 (image_path / image_content_type), joined with "|":
 
     "12/a.jpg"                -> a one-page bill (exactly as saved before)
-    "12/a.jpg|12/b.jpg"       -> a two-page bill
+    "12/a.jpg|12/b.jpg"       -> a two-page bill (up to MAX_PAGES)
 
 So no database change is needed and every old bill keeps working.
 """
 
-MAX_PAGES = 3
+MAX_PAGES = 5
 _SEP = "|"
 
 

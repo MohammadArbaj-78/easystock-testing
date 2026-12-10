@@ -239,6 +239,44 @@ def agency_similarity(name_a, name_b) -> float:
     return 0.0
 
 
+def suggest_agency_names(typed, names, limit: int = 3) -> list:
+    """Existing agency names that may be the one printed only PARTLY on a bill
+    ("Sharma" for "Sharma Medical Agency"). Only used to SUGGEST - the owner
+    taps to accept; nothing is renamed automatically.
+
+    No suggestion when the typed name already matches an existing agency
+    (the save finds it by itself), or when it has no real (non-generic) word
+    of at least 3 letters - "Pharma" alone matches too many agencies. Every
+    typed main word must start a main word of the suggested agency (or the
+    typed letters must sit inside it, 4+ letters); numbers must be equal and
+    the generic words (Pharma / Medical ...) must not contradict.
+    Best (largest part of the name given) first."""
+    names = [str(n) for n in names or [] if str(n or "").strip()]
+    core_typed, generic_typed = _agency_parts(typed)
+    compact_typed = "".join(core_typed)
+    if len(compact_typed) < 3 or not any(len(t) >= 3 for t in core_typed):
+        return []
+    if any(agency_similarity(typed, name) > 0 for name in names):
+        return []
+    found = []
+    for name in names:
+        core_name, generic_name = _agency_parts(name)
+        if not core_name:
+            continue
+        if generic_typed and generic_name and not (generic_typed <= generic_name or generic_name <= generic_typed):
+            continue
+        if sorted(t for t in core_typed if t.isdigit()) != sorted(t for t in core_name if t.isdigit()) \
+                and any(t.isdigit() for t in core_typed + core_name):
+            continue
+        compact_name = "".join(core_name)
+        by_words = all(any(word.startswith(t) for word in core_name) for t in core_typed)
+        by_letters = len(compact_typed) >= 4 and compact_typed in compact_name
+        if by_words or by_letters:
+            found.append((len(compact_typed) / max(len(compact_name), 1), name))
+    found.sort(key=lambda item: (-item[0], item[1].lower()))
+    return [name for _score, name in found[:limit]]
+
+
 # ---------------------------------------------------------------------------
 # Search
 # ---------------------------------------------------------------------------

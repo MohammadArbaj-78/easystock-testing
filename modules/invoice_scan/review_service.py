@@ -284,15 +284,14 @@ def add_page(file_hash, filename, medicines, ocr_metadata=None, invoice_header=N
             continue
         old_value = str(header.get(field) or "").strip()
         if field == "grand_total":
-            # no total yet -> take this page's; a total already there ->
-            # this page's total is added to it (the bill's pages are merged)
-            old_amount, new_amount = parse_amount(old_value), parse_amount(new_value)
-            if old_amount is not None and new_amount is not None:
-                new_value = f"{old_amount + new_amount:.2f}"
-            elif old_amount is not None:
+            # The bill's grand total is printed on its LAST page: a page that
+            # has a total replaces whatever an earlier page showed (earlier
+            # pages only show page totals). A page without a readable total
+            # leaves the current one alone.
+            new_amount = parse_amount(new_value)
+            if new_amount is None:
                 continue
-            elif new_amount is not None:
-                new_value = f"{new_amount:.2f}"
+            new_value = f"{new_amount:.2f}"
         elif old_value:
             continue
         if old_value != new_value:
@@ -316,6 +315,16 @@ def add_page(file_hash, filename, medicines, ocr_metadata=None, invoice_header=N
         "image_bytes": image_bytes,
         "image_content_type": image_content_type,
     })
+
+
+def apply_header_value(field: str, value: str) -> None:
+    """Put a value into a bill detail (e.g. the agency name the owner accepted
+    from a suggestion) and make the text box show it."""
+    session = st.session_state.get(_SESSION_KEY)
+    if session is None:
+        return
+    session.setdefault("invoice_header", {})[field] = value
+    session["header_version"] = int(session.get("header_version") or 0) + 1
 
 
 def get_header_version() -> int:
