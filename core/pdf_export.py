@@ -513,7 +513,7 @@ def build_products_pdf(store_name: str, products: list) -> bytes:
     return kit.build(story)
 
 
-def build_bill_pdf(store_name: str, rows: list, total: float, customer: dict = None, dl_number: str = "") -> bytes:
+def build_bill_pdf(store_name: str, rows: list, total: float, customer: dict = None, dl_number: str = "", address: str = "") -> bytes:
     """One customer bill (Sales) as a PDF to send on WhatsApp.
 
     rows: [{"name", "qty" (text), "mrp" (text), "amount" (number)}], total: number,
@@ -523,6 +523,8 @@ def build_bill_pdf(store_name: str, rows: list, total: float, customer: dict = N
     mm = kit.mm
     customer = customer or {}
     story = _title_block(kit, kit.store_name, f"Bill  |  {now_ist().strftime('%d %b %Y, %I:%M %p')}")
+    if str(address or "").strip():
+        story.append(kit.para(str(address).strip(), kit.sub))
     if str(dl_number or "").strip():
         story.append(kit.para(f"DL No: {str(dl_number).strip()}", kit.sub))
     details = [

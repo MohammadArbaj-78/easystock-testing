@@ -299,7 +299,7 @@ def _render_seal_sign_section(store_id: int) -> None:
     from core.exceptions import ValidationError
     from modules.billing import service as billing_service
 
-    with st.expander("🖋️ Bill: DL number, seal / sign"):
+    with st.expander("🖋️ Bill: DL number, address, seal / sign"):
         try:
             settings = billing_service.get_bill_settings(store_id)
         except Exception:
@@ -319,6 +319,21 @@ def _render_seal_sign_section(store_id: int) -> None:
             else:
                 bump_cache_epoch(store_id)
                 st.success("DL number save ho gaya." if dl_value.strip() else "DL number hata diya.")
+
+        address_value = st.text_input(
+            "Medical ka address - optional (bill par naam ke neeche chhapega)",
+            value=billing_service.get_store_address(store_id), key=f"bill_address_input_{store_id}", max_chars=200,
+        )
+        if st.button("💾 Address save karo", key="bill_address_save", use_container_width=True):
+            try:
+                billing_service.save_store_address(store_id, address_value)
+            except ValidationError as error:
+                st.error(str(error))
+            except Exception as error:
+                st.error(f"Save nahi ho saka (Supabase me store_bill_settings me store_address column bana hai? SQL chalao): {error}")
+            else:
+                bump_cache_epoch(store_id)
+                st.success("Address save ho gaya." if address_value.strip() else "Address hata diya.")
 
         seal_flash = st.session_state.pop("bill_seal_flash", None)
         if seal_flash:

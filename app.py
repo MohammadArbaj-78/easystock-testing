@@ -31,6 +31,7 @@ from modules.alerts.low_stock_ui import render_low_stock_alerts_page
 from modules.invoice_scan.upload_ui import render_invoice_scan_page
 from modules.invoice_scan import review_service
 from modules.sales.ui import render_sales_page
+from modules.daily_sales.ui import render_daily_sales_page
 from modules.agencies.ui import render_agencies_page
 from modules.udhar.ui import render_udhar_page
 from modules.quick_setup.ui import render_quick_setup_page, discard_database_quantities
@@ -54,6 +55,7 @@ NAV_PAGES = {
     "📊 Dashboard": render_dashboard,
     "💊 Products": render_products_page,
     "🛒 Sales": render_sales_page,
+    "📊 Hisaab": render_daily_sales_page,
     "🧾 Invoice Scan": render_invoice_scan_page,
     "⏰ Expiry Alerts": render_expiry_alerts_page,
     "📦 Low Stock": render_low_stock_alerts_page,
@@ -74,7 +76,7 @@ def render_main_app() -> None:
         # nothing is locked or charged by this choice).
         st.selectbox(
             "Plan",
-            ["🆓 Free Trial", "₹299 • Basic", "₹499 • Standard", "₹799 • Premium"],
+            ["🆓 Free Trial", "₹299 • Basic", "₹499 • Standard", "₹699 • Advance"],
             index=0,
             key="store_plan_choice",
             label_visibility="collapsed",

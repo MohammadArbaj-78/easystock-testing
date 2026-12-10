@@ -41,6 +41,19 @@ def save_dl_number(store_id: int, dl_number: str) -> None:
     billing_repository.save_dl_number(store_id, cleaned)
 
 
+def get_store_address(store_id: int) -> str:
+    """The store's address (printed under the store name on every bill)."""
+    return billing_repository.get_store_address(store_id)
+
+
+def save_store_address(store_id: int, address: str) -> None:
+    """Save the store's address. Typed once, printed on every bill. Empty = not printed."""
+    cleaned = " ".join((address or "").split())
+    if len(cleaned) > 200:
+        raise ValidationError("Address bahut lamba hai (200 akshar tak).")
+    billing_repository.save_store_address(store_id, cleaned)
+
+
 def save_seal_sign(store_id: int, file_bytes: bytes) -> None:
     """Validate, shrink and save an uploaded seal/sign image. It stays until
     the store uploads another one.
@@ -138,7 +151,7 @@ def _details_html(customer) -> str:
     )
 
 
-def build_bill_body_html(store_name: str, lines: list, customer=None, seal_uri=None, when: str = None, dl_number: str = "") -> str:
+def build_bill_body_html(store_name: str, lines: list, customer=None, seal_uri=None, when: str = None, dl_number: str = "", address: str = "") -> str:
     """The bill itself (no <html>/<body>), on ONE line of text with inline
     styles only - safe to show in the page with st.markdown and to print.
     Every optional part (DL number, customer name / mobile / doctor /
@@ -158,6 +171,8 @@ def build_bill_body_html(store_name: str, lines: list, customer=None, seal_uri=N
     total = bill_service.bill_total(lines)
     dl = " ".join(str(dl_number or "").split())
     dl_html = f"<div style='text-align:center;font-size:12px;'>DL No: {html.escape(dl)}</div>" if dl else ""
+    addr = " ".join(str(address or "").split())
+    addr_html = f"<div style='text-align:center;font-size:12px;'>{html.escape(addr)}</div>" if addr else ""
     seal_html = (
         f"<img src='{seal_uri}' style='max-width:150px;max-height:75px;object-fit:contain;' alt='seal and sign'>"
         if seal_uri else ""
@@ -175,6 +190,7 @@ def build_bill_body_html(store_name: str, lines: list, customer=None, seal_uri=N
         "<div style='background:#fff;color:#000;padding:14px;border:1px solid #bbb;"
         "font-family:Arial,Helvetica,sans-serif;font-size:14px;'>"
         f"<div style='text-align:center;font-size:20px;font-weight:700;'>{html.escape(store_name or '')}</div>"
+        f"{addr_html}"
         f"{dl_html}"
         f"<div style='text-align:center;font-size:12px;margin-bottom:8px;'>{html.escape(when or _now_text())}</div>"
         f"{top_html}"
@@ -194,9 +210,9 @@ def build_bill_body_html(store_name: str, lines: list, customer=None, seal_uri=N
     )
 
 
-def build_print_document(store_name: str, lines: list, customer=None, seal_uri=None, dl_number: str = "") -> str:
+def build_print_document(store_name: str, lines: list, customer=None, seal_uri=None, dl_number: str = "", address: str = "") -> str:
     """A complete page that opens the browser's print window by itself."""
-    body = build_bill_body_html(store_name, lines, customer, seal_uri, dl_number=dl_number)
+    body = build_bill_body_html(store_name, lines, customer, seal_uri, dl_number=dl_number, address=address)
     return (
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Bill</title>"
         "<style>@page{margin:8mm;}body{margin:0;background:#fff;}</style></head><body>"

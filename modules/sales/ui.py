@@ -826,12 +826,10 @@ def _format_sold_at(sold_at: str) -> str:
     rather than raising - a single malformed row must never break the
     rest of the Sales History list.
     """
-    try:
-        utc_dt = datetime.strptime(sold_at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-        local_dt = utc_dt.astimezone()
-        return local_dt.strftime("%d %b %Y, %I:%M %p")
-    except (ValueError, TypeError):
-        return sold_at
+    # Both stored shapes (SQLite "2026-10-08 10:33:08", Supabase
+    # "2026-10-08T10:33:08.9+00:00") are read and shown in Indian time.
+    from core.timefmt import format_ist
+    return format_ist(sold_at)
 
 
 @st.fragment

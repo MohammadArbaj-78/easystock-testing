@@ -36,6 +36,7 @@ import streamlit.components.v1 as components
 from core.cache_utils import bump_cache_epoch, get_cache_epoch
 from core.session import get_current_store_name
 from modules.billing import service as billing_service
+from modules.daily_sales import service as daily_sales_service
 from modules.sales import bill_service
 from modules.sales import service as sales_service
 
@@ -1002,6 +1003,7 @@ def _render_total_and_sell(store_id: int, lines: list) -> None:
         result = bill_service.sell_bill(store_id, pending)
         sold_ids = set(result["sold"])
         sold_total = bill_service.bill_total([line for line in pending if line["id"] in sold_ids])
+        daily_sales_service.record_bill(store_id, [line for line in pending if line["id"] in sold_ids])
         for line_id in sold_ids:
             _drop_widget_keys(line_id)
         st.session_state[_LINES] = [line for line in lines if line["id"] not in sold_ids]
@@ -1021,12 +1023,17 @@ def _toggle_bill_form() -> None:
 def _bill_settings_cached(store_id: int, _epoch: int) -> dict:
     """The store's seal / sign image and DL number (saved in Quick Setup)."""
     try:
-        return billing_service.get_bill_settings(store_id)
+        settings = dict(billing_service.get_bill_settings(store_id))
     except Exception:
         try:                     # e.g. the DL column is not added yet: the seal must still work
-            return {"seal_sign_image": billing_service.get_seal_sign(store_id), "dl_number": None}
+            settings = {"seal_sign_image": billing_service.get_seal_sign(store_id), "dl_number": None}
         except Exception:
-            return {"seal_sign_image": None, "dl_number": None}    # a missing setting must never stop billing
+            settings = {"seal_sign_image": None, "dl_number": None}    # a missing setting must never stop billing
+    try:
+        settings["store_address"] = billing_service.get_store_address(store_id)
+    except Exception:
+        settings["store_address"] = ""
+    return settings
 
 
 def _render_bill_form(store_id: int, lines: list) -> None:
@@ -1049,8 +1056,9 @@ def _render_bill_form(store_id: int, lines: list) -> None:
     settings = _bill_settings_cached(store_id, get_cache_epoch(store_id))
     seal_uri = settings.get("seal_sign_image")
     dl_number = settings.get("dl_number") or ""
+    address = settings.get("store_address") or ""
     st.markdown(
-        billing_service.build_bill_body_html(store_name, lines, details, seal_uri, dl_number=dl_number),
+        billing_service.build_bill_body_html(store_name, lines, details, seal_uri, dl_number=dl_number, address=address),
         unsafe_allow_html=True,
     )
     if not seal_uri:
@@ -1058,42 +1066,46 @@ def _render_bill_form(store_id: int, lines: list) -> None:
     if not dl_number:
         st.caption("DL number bill par tab chhapega jab Quick Setup mein save karoge.")
     if st.button("🖨️ Print", key="bill_print", type="primary", use_container_width=True):
-        _sell_and_print(store_id, lines, details, seal_uri, store_name, dl_number)
+        _sell_and_print(store_id, lines, details, seal_uri, store_name, dl_number, address)
     _render_share_buttons(store_name, lines, details)
-    _render_share_file(store_name, lines, details, dl_number)
+    _render_share_file(store_name, lines, details, dl_number, address)
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
-def _bill_pdf_cached(store_name: str, rows_json: str, total: float, details_json: str, dl_number: str) -> bytes:
+def _bill_pdf_cached(store_name: str, rows_json: str, total: float, details_json: str, dl_number: str, address: str = "") -> bytes:
     """The bill PDF - made once per distinct bill, not on every redraw."""
     from core import pdf_export
     return pdf_export.build_bill_pdf(
-        store_name, json.loads(rows_json), total, json.loads(details_json), dl_number,
+        store_name, json.loads(rows_json), total, json.loads(details_json), dl_number, address,
     )
 
 
-def _render_share_file(store_name: str, lines: list, details: dict, dl_number: str = "") -> None:
+def _render_share_file(store_name: str, lines: list, details: dict, dl_number: str = "", address: str = "") -> None:
     """"Bill PDF bhejo": the bill as a PDF file goes through the phone's own
     share sheet - the owner picks WhatsApp (and the customer's chat) there.
     Best effort: if the PDF cannot be made the other buttons are unaffected."""
-    from core import share_file
     try:
+        from core import share_file
         pdf = _bill_pdf_cached(
             store_name,
             json.dumps(bill_service.bill_rows(lines), sort_keys=True),
             bill_service.bill_total(lines),
             json.dumps({k: str(v or "") for k, v in details.items()}, sort_keys=True),
             str(dl_number or ""),
+            str(address or ""),
         )
     except Exception:
         st.caption("Bill PDF abhi nahi ban saka - upar wale text bill se bhejo.")
         return
-    share_file.render_share_button(
-        "📄 Bill PDF bhejo (WhatsApp)", pdf, f"Bill_{time.strftime('%d-%m-%Y')}.pdf",
-        "application/pdf", f"{store_name} - Bill", key="bill_share_file",
-    )
-    st.caption("Dabane par phone ka share menu khulega - usme WhatsApp chuno aur customer ko bhejo. "
-               "Computer par PDF download ho jayega.")
+    try:
+        share_file.render_share_button(
+            "📄 Bill PDF bhejo (WhatsApp)", pdf, f"Bill_{time.strftime('%d-%m-%Y')}.pdf",
+            "application/pdf", f"{store_name} - Bill", key="bill_share_file",
+        )
+        st.caption("Dabane par phone ka share menu khulega - usme WhatsApp chuno aur customer ko bhejo. "
+                   "Computer par PDF download ho jayega.")
+    except Exception:
+        pass
 
 
 _SHARE_CSS = """
@@ -1139,7 +1151,7 @@ def _render_share_buttons(store_name: str, lines: list, details: dict) -> None:
                "Keypad wale phone par WhatsApp nahi hota - uske liye SMS bill dabao.")
 
 
-def _sell_and_print(store_id: int, lines: list, details: dict, seal_uri, store_name: str, dl_number: str = "") -> None:
+def _sell_and_print(store_id: int, lines: list, details: dict, seal_uri, store_name: str, dl_number: str = "", address: str = "") -> None:
     """Sell the medicines that are not sold yet (same as Sell all) and print
     ONLY what was sold. The blocks STAY on the screen, marked Sold; only the
     bill form closes. A copy of the printed bill is kept, so Re-generate can
@@ -1159,10 +1171,13 @@ def _sell_and_print(store_id: int, lines: list, details: dict, seal_uri, store_n
             "customer": dict(details),
             "seal_uri": seal_uri,
             "dl_number": dl_number,
+            "address": address,
         }
         st.session_state[_PRINT] = billing_service.build_print_document(
-            store_name, sold_lines, details, seal_uri, dl_number=dl_number,
+            store_name, sold_lines, details, seal_uri, dl_number=dl_number, address=address,
         )
+        # The money of this bill, for the Hisaab screen. Never blocks the sale.
+        daily_sales_service.record_bill(store_id, sold_lines, details)
     for line in sold_lines:
         line["sold"] = True
     st.session_state[_FORM_OPEN] = False
@@ -1183,7 +1198,7 @@ def _regenerate_bill() -> None:
     if last:
         st.session_state[_PRINT] = billing_service.build_print_document(
             last["store_name"], last["lines"], last["customer"], last["seal_uri"],
-            dl_number=last.get("dl_number", ""),
+            dl_number=last.get("dl_number", ""), address=last.get("address", ""),
         )
 
 def _show_print() -> None:

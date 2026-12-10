@@ -425,3 +425,32 @@ def initialize_database() -> None:
             except sqlite3.OperationalError as error:
                 if "duplicate column name" not in str(error).lower():
                     raise
+        if "store_address" not in bill_setting_columns:
+            try:
+                connection.execute("ALTER TABLE store_bill_settings ADD COLUMN store_address TEXT")
+            except sqlite3.OperationalError as error:
+                if "duplicate column name" not in str(error).lower():
+                    raise
+
+        # The money of every printed bill line (Hisaab screen). Separate from
+        # sales_history on purpose: the stock / history code is untouched.
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sale_records (
+                sale_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                store_id INTEGER NOT NULL,
+                sold_at TEXT NOT NULL DEFAULT (datetime('now')),
+                medicine_name TEXT NOT NULL,
+                qty_text TEXT,
+                amount REAL NOT NULL DEFAULT 0,
+                cost REAL,
+                credit_amount REAL NOT NULL DEFAULT 0,
+                customer_name TEXT,
+                bill_ref TEXT,
+                FOREIGN KEY (store_id) REFERENCES stores (store_id)
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sale_records_store_time ON sale_records (store_id, sold_at)"
+        )
