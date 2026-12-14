@@ -466,9 +466,16 @@ def _build_genai_client(api_key: str):
     return genai.Client(api_key=api_key)
 
 
+import threading as _threading
+_MODEL_OVERRIDE = _threading.local()   # batch scan: model fixed by the main thread
+
+
 def _resolve_model() -> str:
     """The Gemini model for the logged-in store: the one the owner set in the
     admin app, else GEMINI_MODEL. Any problem = GEMINI_MODEL (never breaks a scan)."""
+    forced = getattr(_MODEL_OVERRIDE, "model", None)
+    if forced:
+        return forced
     try:
         from core import ai_model
         from core.session import get_current_store_id

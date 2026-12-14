@@ -50,6 +50,21 @@ def render_invoice_scan_page() -> None:
     """
     st.subheader("🧾 Invoice Scan")
 
+    # "Kai bill ek saath" (batch scan). Any problem in the new code = the old
+    # single-bill screen below, exactly as before.
+    batch_ui = None
+    mode = None
+    try:
+        from modules.invoice_scan import batch_ui
+        mode = batch_ui.render_mode_switch()
+    except Exception:
+        batch_ui = None
+    if batch_ui is not None:
+        if mode == batch_ui.MODE_MANY:
+            batch_ui.render_batch(get_current_store_id())
+            return
+        batch_ui.render_back_bar()
+
     _render_upload_section()
 
 
