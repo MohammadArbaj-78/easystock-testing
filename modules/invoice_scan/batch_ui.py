@@ -207,53 +207,119 @@ def _do_save(store_id) -> None:
     st.rerun()
 
 
+def _page_css() -> None:
+    def rule(prefix, label):
+        return (
+            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderDropzone']"
+            "{border:1px solid rgba(49,51,63,0.2);background:transparent;border-radius:0.5rem;"
+            "padding:0;justify-content:center;min-height:2.5rem;}"
+            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderDropzoneInstructions']{{display:none;}}"
+            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderFile']{{display:none;}}"
+            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderDropzone'] button"
+            "{font-size:0;width:100%;border:none;background:transparent;}"
+            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderDropzone'] button::after"
+            f"{{content:'{label}';font-size:0.9rem;font-weight:500;}}"
+        )
+    st.markdown(
+        "<style>" + rule("bpgbox_", "➕ Agla page") + rule("brtbox_", "📷 Dobara photo")
+        + "[class*='st-key-bt_title_'] button{justify-content:flex-start;text-align:left;}"
+        + "</style>",
+        unsafe_allow_html=True,
+    )
+
+
+def _title(idx: int, it: dict) -> str:
+    if it["status"] == "reading":
+        return f"Bill {idx}  ⏳ padh raha hai..."
+    if it["status"] in ("saved", "handled"):
+        return f"Bill {idx}  ✅ save ho gaya  {_head(it)}"
+    if it["status"] == "failed":
+        return f"Bill {idx}  🔴 padha nahi gaya"
+    icon = {bs.GREEN: "🟢", bs.YELLOW: "🟡", bs.RED: "🔴"}.get(it["verdict"], "")
+    pages = f"  📄{it['pages']}" if it["pages"] > 1 else ""
+    return f"Bill {idx}  {icon} {_head(it)}{pages}"
+
+
 def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
+    _page_css()
     box = st.container(border=True)
     with box:
-        if it["status"] == "reading":
-            st.markdown(f"**Bill {idx}** ⏳ padh raha hai...")
-            return
-        if it["status"] in ("saved", "handled"):
-            st.markdown(f"**Bill {idx}** ✅ save ho gaya  {_head(it)}")
-            return
+        open_now = bs.state().get("open") == it["id"]
+        cols = st.columns([5, 2, 1], vertical_alignment="center")
+        title = _title(idx, it)
+        if it["status"] == "read":
+            if cols[0].button(("▼ " if open_now else "▶ ") + title, key=f"bt_title_{it['id']}",
+                              use_container_width=True):
+                bs.state()["open"] = None if open_now else it["id"]
+                st.rerun()
+        else:
+            cols[0].markdown(f"**{title}**")
 
-        if it["status"] == "failed":
-            st.markdown(f"**Bill {idx}** 🔴 padha nahi gaya")
-            st.caption("• Photo saaf nahi thi - dobara photo lo")
-            _render_buttons(idx, it, store_id, retake_on=True, page_on=False)
-            return
+        seq = it.setdefault("seq", 0)
+        if it["status"] in ("read", "reading"):
+            with cols[1].container(key=f"bpgbox_{it['id']}_{seq}"):
+                f = st.file_uploader("Agla page", type=["jpg", "jpeg", "png", "pdf"],
+                                     key=f"bpg_{it['id']}_{seq}", label_visibility="collapsed")
+            if f is not None:
+                err = bs.add_page_photo(it, f.getvalue(), f.name, store_id)
+                it["seq"] = seq + 1
+                it["page_error"] = err
+                st.rerun()
+        if cols[2].button("🗑", key=f"batch_rm_{it['id']}", help="Hatao"):
+            bs.remove(it["id"])
+            st.rerun()
 
-        icon = {bs.GREEN: "🟢 pakka", bs.YELLOW: "🟡 dekhna", bs.RED: "🔴 theek karo"}.get(it["verdict"], "")
-        pages = f"  📄 {it['pages']} page" if it["pages"] > 1 else ""
-        st.markdown(f"**Bill {idx}** {icon}{pages}  {_head(it)}")
-        for r in it["reasons"]:
-            st.caption(f"• {r}")
-        if it.get("save_note"):
-            st.caption(f"⚠️ {it['save_note']}")
         if it.get("page_jobs"):
             st.caption(f"⏳ {len(it['page_jobs'])} page padh raha hai...")
         if it.get("page_error"):
             st.caption(f":red[{it['page_error']}]")
 
-        info = it.get("info") or {}
-        if edit and not it.get("page_jobs"):
+        if it["status"] == "failed":
+            st.caption("• Photo saaf nahi thi - dobara photo lo")
+            _render_retake(it, store_id)
+            return
+        if it["status"] != "read":
+            return
+
+        if open_now:
+            _render_full_review(it)
+        elif edit and not it.get("page_jobs"):
+            for r in it["reasons"]:
+                st.caption(f"• {r}")
+            if it.get("save_note"):
+                st.caption(f"⚠️ {it['save_note']}")
+            info = it.get("info") or {}
             if info.get("many_red"):
                 st.info("📷 Is bill me bahut galtiyan hain - dobara saaf photo lena aasan rahega.")
             _render_editor(it, info, red=(it["verdict"] == bs.RED))
-        _render_buttons(idx, it, store_id, retake_on=it["verdict"] == bs.RED, page_on=True)
+            if it["verdict"] == bs.RED:
+                _render_retake(it, store_id)
 
 
-def _render_editor(it: dict, info: dict, red: bool) -> None:
+def _render_retake(it: dict, store_id) -> None:
+    seq = it.setdefault("seq", 0)
+    c = st.columns([2, 5])
+    with c[0].container(key=f"brtbox_{it['id']}_{seq}"):
+        f = st.file_uploader("Dobara photo", type=["jpg", "jpeg", "png", "pdf"],
+                             key=f"brt_{it['id']}_{seq}", label_visibility="collapsed")
+    if f is not None:
+        err = bs.retake(it, f.getvalue(), f.name, store_id)
+        it["seq"] = seq + 1
+        it["page_error"] = err
+        st.rerun()
+
+
+def _render_header_inputs(it: dict, fields) -> None:
+    ver = int(it["session"].get("header_version") or 0)
+    h = it["session"].get("invoice_header") or {}
+    labels = {"agency_name": "Agency name", "grand_total": "Grand total (₹)", "invoice_date": "Bill date"}
+    cols = st.columns(len(fields))
+    for col, f in zip(cols, fields):
+        col.text_input(labels[f], value=h.get(f, ""), key=f"bh_{it['id']}_{f}_v{ver}")
+
+
+def _render_table_rows(it: dict, rows) -> None:
     from modules.invoice_scan import review_service as rs, review_ui
-    if info.get("header_bad"):
-        ver = int(it["session"].get("header_version") or 0)
-        h = it["session"].get("invoice_header") or {}
-        c1, c2 = st.columns(2)
-        c1.text_input("Agency name", value=h.get("agency_name", ""), key=f"bh_{it['id']}_agency_name_v{ver}")
-        c2.text_input("Grand total (₹)", value=h.get("grand_total", ""), key=f"bh_{it['id']}_grand_total_v{ver}")
-    rows = info.get("bad_rows", []) if red else info.get("warn_rows", [])
-    if not rows:
-        return
     with bs._Swap(it):
         meds = rs.get_medicines_with_live_warnings()
         errors = rs.validate_all_medicines()
@@ -264,32 +330,21 @@ def _render_editor(it: dict, info: dict, red: bool) -> None:
                     review_ui._render_medicine_row(i, meds[i], errors.get(i, []))
 
 
-def _render_buttons(idx: int, it: dict, store_id, retake_on: bool, page_on: bool) -> None:
-    cols = st.columns(3)
-    seq = it.setdefault("seq", 0)
-    if page_on and it["status"] == "read":
-        with cols[0].popover("➕ Agla page"):
-            f = st.file_uploader("Is bill ka agla page", type=["jpg", "jpeg", "png", "pdf"],
-                                 key=f"bpg_{it['id']}_{seq}")
-            if f is not None:
-                err = bs.add_page_photo(it, f.getvalue(), f.name, store_id)
-                it["seq"] = seq + 1
-                if err:
-                    it["page_error"] = err
-                st.rerun()
-    if retake_on:
-        with cols[1].popover("📷 Dobara photo"):
-            f = st.file_uploader("Bill ki nayi photo", type=["jpg", "jpeg", "png", "pdf"],
-                                 key=f"brt_{it['id']}_{seq}")
-            if f is not None:
-                err = bs.retake(it, f.getvalue(), f.name, store_id)
-                it["seq"] = seq + 1
-                if err:
-                    it["page_error"] = err
-                st.rerun()
-    if cols[2].button("🗑 Hatao", key=f"batch_rm_{it['id']}"):
-        bs.remove(it["id"])
-        st.rerun()
+def _render_editor(it: dict, info: dict, red: bool) -> None:
+    if info.get("header_bad"):
+        _render_header_inputs(it, ("agency_name", "grand_total"))
+    rows = info.get("bad_rows", []) if red else info.get("warn_rows", [])
+    if rows:
+        _render_table_rows(it, rows)
+
+
+def _render_full_review(it: dict) -> None:
+    """The whole review of this bill (header + every medicine row), same rows as the single-bill review."""
+    for r in it["reasons"]:
+        st.caption(f"• {r}")
+    _render_header_inputs(it, ("agency_name", "grand_total", "invoice_date"))
+    n = len((it["session"] or {}).get("medicines") or [])
+    _render_table_rows(it, list(range(n)))
 
 
 def _head(it: dict) -> str:

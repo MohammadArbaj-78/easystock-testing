@@ -177,11 +177,13 @@ def poll() -> None:
                 it["error"] = str(exc)[:200]
                 it["verdict"] = RED
                 it["reasons"] = ["Bill padha nahi gaya - dobara photo lo"]
+                _poll_pages(it)
                 continue
             if not result.get("medicines"):
                 it["status"] = "failed"
                 it["verdict"] = RED
                 it["reasons"] = ["Is photo me koi dawai nahi mili - saaf photo lo"]
+                _poll_pages(it)
                 continue
             it["session"] = _build_session(it, result)
             it["status"] = "read"
@@ -192,7 +194,10 @@ def poll() -> None:
 def _poll_pages(it: dict) -> None:
     from modules.invoice_scan import review_service as rs
     jobs = it.get("page_jobs") or []
-    while jobs and jobs[0]["future"].done():
+    if it["status"] == "failed":
+        jobs.clear()            # the bill itself could not be read: its pages have nowhere to go
+        return
+    while jobs and it["status"] == "read" and jobs[0]["future"].done():
         job = jobs.pop(0)
         try:
             result = job["future"].result()
@@ -218,15 +223,15 @@ def _poll_pages(it: dict) -> None:
 def add_page_photo(item: dict, data: bytes, name: str, store_id) -> str:
     """Next page of THIS bill. Returns "" or a short error text."""
     from core.bill_pages import MAX_PAGES
-    if item["status"] != "read":
-        return "Pehle bill padha jaana chahiye"
+    if item["status"] not in ("read", "reading"):
+        return "Is bill ka page nahi jod sakte - dobara photo lo"
     if item.get("pages", 1) + len(item.get("page_jobs") or []) >= MAX_PAGES:
         return f"Ek bill me max {MAX_PAGES} page"
     data, name = downscale(data, name)
     digest = hashlib.sha256(data).hexdigest()
     if any(o["hash"] == digest for o in items()) or any(j["hash"] == digest for o in items() for j in (o.get("page_jobs") or [])):
         return "Ye photo pehle se list me hai"
-    sess_pages = [p.get("file_hash") for p in (item["session"].get("extra_pages") or [])]
+    sess_pages = [p.get("file_hash") for p in ((item.get("session") or {}).get("extra_pages") or [])]
     if digest in sess_pages:
         return "Ye page pehle se juda hai"
     fut = _pool().submit(_read_bill, data, name, _model_for_store(store_id))
@@ -366,7 +371,7 @@ def sync_item(item: dict) -> None:
         review_ui._sync_pending_widget_edits()
     hdr = item["session"].setdefault("invoice_header", {})
     ver = int(item["session"].get("header_version") or 0)
-    for f in ("agency_name", "grand_total"):
+    for f in ("agency_name", "grand_total", "invoice_date"):
         v = st.session_state.get(f"bh_{item['id']}_{f}_v{ver}")
         if v is not None and v != hdr.get(f):
             hdr[f] = v
