@@ -220,6 +220,11 @@ def _poll_pages(it: dict) -> None:
         judge(it)
 
 
+def can_take_page(item: dict) -> bool:
+    from core.bill_pages import MAX_PAGES
+    return item.get("pages", 1) + len(item.get("page_jobs") or []) < MAX_PAGES
+
+
 def add_page_photo(item: dict, data: bytes, name: str, store_id) -> str:
     """Next page of THIS bill. Returns "" or a short error text."""
     from core.bill_pages import MAX_PAGES

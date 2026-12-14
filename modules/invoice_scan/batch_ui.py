@@ -209,20 +209,30 @@ def _do_save(store_id) -> None:
 
 def _page_css() -> None:
     def rule(prefix, label):
+        box = f"[class*='st-key-{prefix}']"
         return (
-            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderDropzone']"
+            f"{box} [data-testid='stFileUploaderDropzone']"
             "{border:1px solid rgba(49,51,63,0.2);background:transparent;border-radius:0.5rem;"
             "padding:0;justify-content:center;min-height:2.5rem;}"
-            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderDropzoneInstructions']{{display:none;}}"
-            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderFile']{{display:none;}}"
-            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderDropzone'] button"
-            "{font-size:0;width:100%;border:none;background:transparent;}"
-            f"[class*='st-key-{prefix}'] [data-testid='stFileUploaderDropzone'] button::after"
+            f"{box} [data-testid='stFileUploaderDropzoneInstructions']{{display:none !important;}}"
+            f"{box} [data-testid^='stFileUploaderFile']{{display:none !important;}}"
+            f"{box} [data-testid='stFileUploaderDropzone'] button"
+            "{width:100%;min-height:2.5rem;border:none;background:transparent;}"
+            f"{box} [data-testid='stFileUploaderDropzone'] button *{{display:none !important;}}"
+            f"{box} [data-testid='stFileUploaderDropzone'] button::after"
             f"{{content:'{label}';font-size:0.9rem;font-weight:500;}}"
         )
     st.markdown(
         "<style>" + rule("bpgbox_", "➕ Agla page") + rule("brtbox_", "📷 Dobara photo")
         + "[class*='st-key-bt_title_'] button{justify-content:flex-start;text-align:left;}"
+        # the "reading" look of the page button: a light bar sweeping to and fro
+        + ".bt-scan{position:relative;overflow:hidden;height:2.5rem;border-radius:0.5rem;"
+          "border:1px solid rgba(26,122,110,0.45);display:flex;align-items:center;justify-content:center;"
+          "font-size:0.85rem;color:#1A7A6E;background:rgba(26,122,110,0.06);}"
+        + ".bt-scan::after{content:'';position:absolute;top:0;bottom:0;width:35%;left:-35%;"
+          "background:linear-gradient(90deg,transparent,rgba(26,122,110,0.35),transparent);"
+          "animation:bt-sweep 1.2s ease-in-out infinite alternate;}"
+        + "@keyframes bt-sweep{from{left:-35%;}to{left:100%;}}"
         + "</style>",
         unsafe_allow_html=True,
     )
@@ -256,7 +266,10 @@ def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
             cols[0].markdown(f"**{title}**")
 
         seq = it.setdefault("seq", 0)
-        if it["status"] in ("read", "reading"):
+        if it.get("page_jobs"):
+            # the next page is being read: the button itself shows the scanning
+            cols[1].markdown("<div class='bt-scan'>Page padh raha hai</div>", unsafe_allow_html=True)
+        elif it["status"] in ("read", "reading") and bs.can_take_page(it):
             with cols[1].container(key=f"bpgbox_{it['id']}_{seq}"):
                 f = st.file_uploader("Agla page", type=["jpg", "jpeg", "png", "pdf"],
                                      key=f"bpg_{it['id']}_{seq}", label_visibility="collapsed")
@@ -269,8 +282,6 @@ def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
             bs.remove(it["id"])
             st.rerun()
 
-        if it.get("page_jobs"):
-            st.caption(f"⏳ {len(it['page_jobs'])} page padh raha hai...")
         if it.get("page_error"):
             st.caption(f":red[{it['page_error']}]")
 
