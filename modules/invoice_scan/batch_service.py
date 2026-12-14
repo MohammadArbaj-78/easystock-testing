@@ -152,6 +152,11 @@ def add_photo(data: bytes, name: str, store_id) -> dict:
         "reasons": [],
         "save": None,
         "pages": 1,
+        "page_jobs": [],
+        "page_error": "",
+        "extra_yellow": [],
+        "info": None,
+        "save_note": "",
     }
     model = _model_for_store(store_id)
     item["future"] = _pool().submit(_read_bill, data, name, model)
@@ -160,32 +165,94 @@ def add_photo(data: bytes, name: str, store_id) -> dict:
 
 
 def poll() -> None:
-    """Main thread: pick up finished readings."""
+    """Main thread: pick up finished readings (bills and extra pages)."""
     for it in items():
         fut = it.get("future")
-        if it["status"] != "reading" or fut is None or not fut.done():
-            continue
-        it["future"] = None
+        if it["status"] == "reading" and fut is not None and fut.done():
+            it["future"] = None
+            try:
+                result = fut.result()
+            except Exception as exc:        # GeminiAPIError / OCRError / anything
+                it["status"] = "failed"
+                it["error"] = str(exc)[:200]
+                it["verdict"] = RED
+                it["reasons"] = ["Bill padha nahi gaya - dobara photo lo"]
+                continue
+            if not result.get("medicines"):
+                it["status"] = "failed"
+                it["verdict"] = RED
+                it["reasons"] = ["Is photo me koi dawai nahi mili - saaf photo lo"]
+                continue
+            it["session"] = _build_session(it, result)
+            it["status"] = "read"
+            judge(it)
+        _poll_pages(it)
+
+
+def _poll_pages(it: dict) -> None:
+    from modules.invoice_scan import review_service as rs
+    jobs = it.get("page_jobs") or []
+    while jobs and jobs[0]["future"].done():
+        job = jobs.pop(0)
         try:
-            result = fut.result()
-        except Exception as exc:        # GeminiAPIError / OCRError / anything
-            it["status"] = "failed"
-            it["error"] = str(exc)[:200]
-            it["verdict"] = RED
-            it["reasons"] = ["Bill padha nahi gaya - dobara photo lo"]
+            result = job["future"].result()
+            if not result.get("medicines"):
+                raise ValueError("Is page me koi dawai nahi mili")
+        except Exception as exc:
+            it["page_error"] = f"Page padha nahi gaya: {str(exc)[:120]}"
             continue
-        if not result.get("medicines"):
-            it["status"] = "failed"
-            it["verdict"] = RED
-            it["reasons"] = ["Is photo me koi dawai nahi mili - saaf photo lo"]
+        if it["status"] != "read" or it["session"] is None:
             continue
-        it["session"] = _build_session(it, result)
-        it["status"] = "read"
+        with _Swap(it):
+            rs.add_page(
+                job["hash"], job["name"], result["medicines"],
+                ocr_metadata={"extraction_time_seconds": result.get("extraction_time_seconds")},
+                invoice_header=result.get("invoice_header"),
+                image_bytes=job["bytes"], image_content_type=job["ctype"],
+            )
+        it["pages"] = it.get("pages", 1) + 1
+        it["page_error"] = ""
         judge(it)
 
 
+def add_page_photo(item: dict, data: bytes, name: str, store_id) -> str:
+    """Next page of THIS bill. Returns "" or a short error text."""
+    from core.bill_pages import MAX_PAGES
+    if item["status"] != "read":
+        return "Pehle bill padha jaana chahiye"
+    if item.get("pages", 1) + len(item.get("page_jobs") or []) >= MAX_PAGES:
+        return f"Ek bill me max {MAX_PAGES} page"
+    data, name = downscale(data, name)
+    digest = hashlib.sha256(data).hexdigest()
+    if any(o["hash"] == digest for o in items()) or any(j["hash"] == digest for o in items() for j in (o.get("page_jobs") or [])):
+        return "Ye photo pehle se list me hai"
+    sess_pages = [p.get("file_hash") for p in (item["session"].get("extra_pages") or [])]
+    if digest in sess_pages:
+        return "Ye page pehle se juda hai"
+    fut = _pool().submit(_read_bill, data, name, _model_for_store(store_id))
+    item.setdefault("page_jobs", []).append(
+        {"future": fut, "hash": digest, "name": name, "bytes": data, "ctype": content_type(name)})
+    item["page_error"] = ""
+    return ""
+
+
+def retake(item: dict, data: bytes, name: str, store_id) -> str:
+    """Replace this bill's photo with a new one and read it again."""
+    data, name = downscale(data, name)
+    digest = hashlib.sha256(data).hexdigest()
+    if any(o["hash"] == digest and o is not item for o in items()):
+        return "Ye photo pehle se list me hai"
+    item.update({
+        "name": name, "bytes": data, "ctype": content_type(name), "hash": digest,
+        "status": "reading", "session": None, "error": "", "verdict": None, "reasons": [],
+        "pages": 1, "page_jobs": [], "page_error": "", "extra_yellow": [], "info": None,
+        "future": _pool().submit(_read_bill, data, name, _model_for_store(store_id)),
+    })
+    return ""
+
+
 def pending_count() -> int:
-    return sum(1 for it in items() if it["status"] == "reading")
+    return sum(1 for it in items() if it["status"] == "reading" or it.get("page_jobs"))
 
 
 def _build_session(item: dict, result: dict) -> dict:
@@ -213,82 +280,102 @@ def _build_session(item: dict, result: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Checks
+# Checks  (same red / yellow meaning as the single-bill review table)
+#   red    = a blocking error: required field blank/invalid, agency or total missing
+#   yellow = only advisory warnings (batch repeated, rate > MRP, unusual GST ...)
 # ---------------------------------------------------------------------------
 
-def _num(v):
-    try:
-        return float(str(v).replace(",", "").strip())
-    except Exception:
-        return None
+def analyze(session: dict) -> dict:
+    """Look at one bill. Pure function (no screen).
 
-
-def line_sum(medicines: list):
-    """Rate x paid qty (+GST) over all rows; None when a row can't be counted."""
-    total = 0.0
-    for row in medicines:
-        rate = _num(row.get("rate"))
-        qty = _num(row.get("qty"))
-        if qty is None:
-            qty = _num(row.get("quantity"))
-        if rate is None or qty is None:
-            return None
-        gst = _num(row.get("gst_percent")) or 0.0
-        total += rate * qty * (1 + gst / 100.0)
-    return total
-
-
-def check_session(session: dict) -> list:
-    """Reasons why this bill needs a look (empty list = pakka). Pure function."""
+    Returns {"red": [text], "yellow": [text], "bad_rows": [idx], "warn_rows": [idx],
+             "header_bad": bool, "many_red": bool}"""
     from modules.invoice_scan import review_service as rs
-    reasons = []
+    from modules.invoice_scan.review_ui import _effective_warning_flags
+
+    meds = rs.validate_medicines(list(session.get("medicines") or []))
     header = session.get("invoice_header") or {}
-    meds = session.get("medicines") or []
+    red, yellow = [], []
 
-    if not str(header.get("agency_name") or "").strip():
-        reasons.append("Agency ka naam nahi mila")
-    total = rs.parse_amount(header.get("grand_total")) if str(header.get("grand_total") or "").strip() else None
-    if not total or total <= 0:
-        reasons.append("Bill ka total nahi mila")
+    problems = rs.validate_invoice_header(
+        {f: str(header.get(f) or "") for f in rs.INVOICE_HEADER_FIELDS})
+    if "agency_name" in problems:
+        red.append("Agency ka naam nahi mila")
+    if "grand_total" in problems:
+        red.append("Bill ka total nahi mila / galat hai")
+
+    bad_rows, warn_rows = [], []
+    for i, row in enumerate(meds):
+        errs = rs.validate_medicine(row)
+        if errs:
+            bad_rows.append(i)
+        elif _effective_warning_flags(row, errs):
+            warn_rows.append(i)
     if not meds:
-        reasons.append("Koi dawai nahi mili")
-
-    bad_rows = 0
-    blank_batch = 0
-    suspect = 0
-    for row in meds:
-        if rs.validate_medicine(row):
-            bad_rows += 1
-        b = str(row.get("batch_number") or "").strip()
-        if not b or rs._is_blank_mark(b):
-            blank_batch += 1
-        flags = set((row.get("_validation") or {}).get("flags") or [])
-        if flags & _SUSPECT_FLAGS:
-            suspect += 1
+        red.append("Koi dawai nahi mili")
     if bad_rows:
-        reasons.append(f"{bad_rows} dawai me kuch adhura/galat hai")
-    if blank_batch:
-        reasons.append(f"{blank_batch} dawai ka batch khali hai")
-    if suspect:
-        reasons.append(f"{suspect} dawai me shak hai (batch/rate/GST)")
-
-    if total and meds and not bad_rows:
-        s = line_sum(meds)
-        if s is None:
-            reasons.append("Total match nahi kar paya")
-        elif abs(s - total) > max(total * TOTAL_TOLERANCE, 5):
-            reasons.append(f"Dawai ka jod ₹{s:,.0f} aur bill total ₹{total:,.0f} alag hai")
-    return reasons
+        red.append(f"{len(bad_rows)} dawai me zaroori cheez khali/galat hai")
+    if warn_rows:
+        yellow.append(f"{len(warn_rows)} dawai me warning hai")
+    many = bool(meds) and len(bad_rows) >= max(3, (len(meds) + 1) // 2)
+    return {"red": red, "yellow": yellow, "bad_rows": bad_rows, "warn_rows": warn_rows,
+            "header_bad": bool(problems), "many_red": many}
 
 
 def judge(item: dict) -> None:
-    item["reasons"] = check_session(item["session"])
-    item["verdict"] = YELLOW if item["reasons"] else GREEN
+    a = analyze(item["session"])
+    item["info"] = a
+    item["reasons"] = a["red"] + a["yellow"] + [r for r in item.get("extra_yellow", [])]
+    if a["red"]:
+        item["verdict"] = RED
+    elif a["yellow"] or item.get("extra_yellow"):
+        item["verdict"] = YELLOW
+    else:
+        item["verdict"] = GREEN
+
+
+class _Swap:
+    """Put an item's review session in place for a moment (old code reads it
+    from st.session_state), and always put the user's own back."""
+
+    def __init__(self, item):
+        self.item = item
+
+    def __enter__(self):
+        from modules.invoice_scan import review_service as rs
+        self.old = st.session_state.pop(rs._SESSION_KEY, None)
+        st.session_state[rs._SESSION_KEY] = self.item["session"]
+        return self
+
+    def __exit__(self, *exc):
+        from modules.invoice_scan import review_service as rs
+        sess = st.session_state.pop(rs._SESSION_KEY, None)
+        if sess is not None:
+            self.item["session"] = sess
+        if self.old is not None:
+            st.session_state[rs._SESSION_KEY] = self.old
+        return False
+
+
+def sync_item(item: dict) -> None:
+    """Take what the owner typed in this bill's boxes, then judge again."""
+    from modules.invoice_scan import review_ui
+    if item["status"] != "read" or item["session"] is None:
+        return
+    with _Swap(item):
+        review_ui._sync_pending_widget_edits()
+    hdr = item["session"].setdefault("invoice_header", {})
+    ver = int(item["session"].get("header_version") or 0)
+    for f in ("agency_name", "grand_total"):
+        v = st.session_state.get(f"bh_{item['id']}_{f}_v{ver}")
+        if v is not None and v != hdr.get(f):
+            hdr[f] = v
+    judge(item)
 
 
 def mark_duplicates(store_id) -> None:
-    """Green bills that look like another bill (same agency+date+total, in this
-    list or already saved in the agency ledger) turn yellow."""
+    """A bill that looks like another one (same agency+date+total, in this list or
+    already saved in the agency ledger) gets a yellow note."""
     from modules.invoice_scan import review_service as rs
     seen = {}
     saved_keys = set()
@@ -299,26 +386,29 @@ def mark_duplicates(store_id) -> None:
     except Exception:
         saved_keys = set()
     for it in items():
-        if it["status"] != "read" or it["verdict"] != GREEN:
+        if it["status"] != "read" or it["session"] is None:
             continue
+        it["extra_yellow"] = []
         h = it["session"]["invoice_header"]
-        total = rs.parse_amount(h.get("grand_total"))
+        total = rs.parse_amount(h.get("grand_total")) if str(h.get("grand_total") or "").strip() else None
         key = (str(h.get("agency_name") or "").strip().lower(), str(h.get("invoice_date") or "").strip(),
                round(total or 0, 2))
-        if key in seen:
-            it["verdict"] = YELLOW
-            it["reasons"] = ["Ye bill list ke dusre bill jaisa lag raha hai"]
-        elif saved_keys and (key[1], key[2]) in saved_keys and key[1]:
-            it["verdict"] = YELLOW
-            it["reasons"] = ["Is date/total ka bill pehle se saved lag raha hai"]
-        seen.setdefault(key, it["id"])
+        if total and key in seen:
+            it["extra_yellow"] = ["Ye bill list ke dusre bill jaisa lag raha hai"]
+        elif total and key[1] and (key[1], key[2]) in saved_keys:
+            it["extra_yellow"] = ["Is date/total ka bill pehle se saved lag raha hai"]
+        if total:
+            seen.setdefault(key, it["id"])
+        judge(it)
 
 
 def counts() -> dict:
     c = {GREEN: 0, YELLOW: 0, RED: 0, "reading": 0, "saved": 0}
     for it in items():
-        if it["status"] == "reading":
+        if it["status"] == "reading" or it.get("page_jobs"):
             c["reading"] += 1
+            if it["status"] == "reading":
+                continue
         elif it["status"] in ("saved", "handled"):
             c["saved"] += 1
         elif it["verdict"] in c:
@@ -335,39 +425,6 @@ def remove(item_id) -> None:
     s["items"] = [it for it in s["items"] if it["id"] != item_id]
 
 
-def merge_into_previous(item_id) -> str:
-    """Make this photo the NEXT PAGE of the bill above it. Returns "" or an error text."""
-    from modules.invoice_scan import review_service as rs
-    its = items()
-    idx = next((i for i, it in enumerate(its) if it["id"] == item_id), None)
-    if idx is None or idx == 0:
-        return "Upar koi bill nahi hai"
-    me, prev = its[idx], its[idx - 1]
-    if me["status"] != "read" or prev["status"] != "read":
-        return "Dono bill padhe hue hone chahiye"
-    from core.bill_pages import MAX_PAGES
-    if prev["pages"] >= MAX_PAGES:
-        return f"Ek bill me max {MAX_PAGES} page"
-    # reuse the multi-page merge on the previous bill's session
-    old = st.session_state.pop(rs._SESSION_KEY, None)
-    try:
-        st.session_state[rs._SESSION_KEY] = prev["session"]
-        s = me["session"]
-        rs.add_page(
-            me["hash"], me["name"], s["medicines"],
-            ocr_metadata=s.get("ocr_metadata"), invoice_header=s.get("invoice_header"),
-            image_bytes=me["bytes"], image_content_type=me["ctype"],
-        )
-        prev["session"] = st.session_state.pop(rs._SESSION_KEY)
-    finally:
-        if old is not None:
-            st.session_state[rs._SESSION_KEY] = old
-    prev["pages"] += 1
-    judge(prev)
-    its.pop(idx)
-    return ""
-
-
 def save_item(item: dict, store_id) -> dict:
     """Save ONE bill with the old save. Never raises. Returns
     {"ok": bool, "saved": n, "text": "..."}; the bill is marked saved when ok."""
@@ -378,6 +435,7 @@ def save_item(item: dict, store_id) -> dict:
         result = rs.save_invoice_medicines(store_id)
         item["session"] = st.session_state.get(rs._SESSION_KEY) or item["session"]
     except Exception as exc:
+        item["save_note"] = "Save nahi ho paya - dobara try karo"
         return {"ok": False, "saved": 0, "text": str(exc)[:150]}
     finally:
         st.session_state.pop(rs._SESSION_KEY, None)
@@ -392,20 +450,31 @@ def save_item(item: dict, store_id) -> dict:
     else:
         item["verdict"] = YELLOW
         item["reasons"] = ["Save poora nahi hua - ek baar dekh lo"]
+        item["save_note"] = "Save poora nahi hua - dawaiyan check karo"
         item["save"] = result
     return out
 
 
-def save_green(store_id) -> dict:
-    """Save every green bill, one by one (a failure never stops the others)."""
+def ready_items() -> list:
+    """Bills that go on "Save all": green and yellow (never red, never one still reading a page)."""
+    return [it for it in items()
+            if it["status"] == "read" and it["verdict"] in (GREEN, YELLOW) and not it.get("page_jobs")]
+
+
+def save_ready(store_id, progress=None) -> dict:
+    """Save every ready bill, one by one (a failure never stops the others)."""
+    todo = ready_items()
     done = failed = 0
-    for it in list(items()):
-        if it["status"] == "read" and it["verdict"] == GREEN:
-            r = save_item(it, store_id)
-            if r["ok"]:
-                done += 1
-            else:
-                failed += 1
+    for n, it in enumerate(todo, start=1):
+        if progress:
+            progress(n - 1, len(todo))
+        r = save_item(it, store_id)
+        if r["ok"]:
+            done += 1
+        else:
+            failed += 1
+    if progress:
+        progress(len(todo), len(todo))
     left = sum(1 for it in items() if it["status"] in ("read", "failed"))
     return {"saved": done, "failed": failed, "left": left}
 
