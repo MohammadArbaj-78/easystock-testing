@@ -121,16 +121,17 @@ def _list_body(store_id) -> None:
 
     c = bs.counts()
     flt = bs.state().get("filter", "all")
-    cols = st.columns(3)
-    for col, key, label, n in (
-        (cols[0], bs.GREEN, "🟢 Pakka", c[bs.GREEN]),
-        (cols[1], bs.YELLOW, "🟡 Dekhna", c[bs.YELLOW]),
-        (cols[2], bs.RED, "🔴 Theek karo", c[bs.RED]),
-    ):
-        if col.button(f"{label} {n}", key=f"batch_flt_{key}", type="primary" if flt == key else "secondary",
-                      use_container_width=True):
-            bs.state()["filter"] = "all" if flt == key else key
-            st.rerun()
+    with st.container(key="bt_filters"):
+        cols = st.columns(3)
+        for col, key, label, n in (
+            (cols[0], bs.GREEN, "🟢 Pakka", c[bs.GREEN]),
+            (cols[1], bs.YELLOW, "🟡 Dekhna", c[bs.YELLOW]),
+            (cols[2], bs.RED, "🔴 Theek", c[bs.RED]),
+        ):
+            if col.button(f"{label} {n}", key=f"batch_flt_{key}", type="primary" if flt == key else "secondary",
+                          use_container_width=True):
+                bs.state()["filter"] = "all" if flt == key else key
+                st.rerun()
     extra = []
     if c["reading"]:
         extra.append(f"⏳ padh rahe {c['reading']}")
@@ -213,22 +214,36 @@ def _page_css() -> None:
         return (
             f"{box} [data-testid='stFileUploaderDropzone']"
             "{border:1px solid rgba(49,51,63,0.2);background:transparent;border-radius:0.5rem;"
-            "padding:0;justify-content:center;min-height:2.5rem;}"
+            "padding:0;justify-content:center;min-height:2.2rem;}"
             f"{box} [data-testid='stFileUploaderDropzoneInstructions']{{display:none !important;}}"
             f"{box} [data-testid^='stFileUploaderFile']{{display:none !important;}}"
             f"{box} [data-testid='stFileUploaderDropzone'] button"
-            "{width:100%;min-height:2.5rem;border:none;background:transparent;}"
+            "{width:100%;min-height:2.2rem;border:none;background:transparent;font-size:0 !important;color:transparent !important;}"
             f"{box} [data-testid='stFileUploaderDropzone'] button *{{display:none !important;}}"
             f"{box} [data-testid='stFileUploaderDropzone'] button::after"
-            f"{{content:'{label}';font-size:0.9rem;font-weight:500;}}"
+            f"{{content:'{label}';font-size:0.8rem;font-weight:500;color:#262730;}}"
         )
     st.markdown(
         "<style>" + rule("bpgbox_", "➕ Agla page") + rule("brtbox_", "📷 Dobara photo")
-        + "[class*='st-key-bt_title_'] button{justify-content:flex-start;text-align:left;}"
+        + "[class*='st-key-bt_title_'] button{justify-content:flex-start;text-align:left;"
+          "min-height:2.2rem;padding:0.2rem 0.6rem;font-size:0.85rem;}"
+        # one row per bill on every screen: title takes the space, page button is a small fixed block
+        + "[class*='st-key-bt_row_']{padding:0 !important;gap:0.4rem !important;}"
+        + "[class*='st-key-bt_row_'] > div > [data-testid='stHorizontalBlock'],"
+          "[class*='st-key-bt_row_'] > [data-testid='stHorizontalBlock']"
+          "{flex-wrap:nowrap !important;gap:0.4rem !important;}"
+        + "[class*='st-key-bt_row_'] [data-testid='stHorizontalBlock'] > [data-testid='stColumn']:nth-child(1)"
+          "{flex:1 1 0 !important;min-width:0 !important;width:auto !important;}"
+        + "[class*='st-key-bt_row_'] [data-testid='stHorizontalBlock'] > [data-testid='stColumn']:nth-child(2)"
+          "{flex:0 0 108px !important;min-width:0 !important;width:108px !important;}"
+        # the three filter buttons side by side, small
+        + ".st-key-bt_filters [data-testid='stHorizontalBlock']{flex-wrap:nowrap !important;gap:0.35rem !important;}"
+        + ".st-key-bt_filters [data-testid='stColumn']{flex:1 1 0 !important;min-width:0 !important;width:auto !important;}"
+        + ".st-key-bt_filters button{min-height:2.2rem;padding:0.2rem 0.2rem;font-size:0.8rem;}"
         # the "reading" look of the page button: a light bar sweeping to and fro
-        + ".bt-scan{position:relative;overflow:hidden;height:2.5rem;border-radius:0.5rem;"
+        + ".bt-scan{position:relative;overflow:hidden;height:2.2rem;border-radius:0.5rem;"
           "border:1px solid rgba(26,122,110,0.45);display:flex;align-items:center;justify-content:center;"
-          "font-size:0.85rem;color:#1A7A6E;background:rgba(26,122,110,0.06);}"
+          "font-size:0.75rem;color:#1A7A6E;background:rgba(26,122,110,0.06);}"
         + ".bt-scan::after{content:'';position:absolute;top:0;bottom:0;width:35%;left:-35%;"
           "background:linear-gradient(90deg,transparent,rgba(26,122,110,0.35),transparent);"
           "animation:bt-sweep 1.2s ease-in-out infinite alternate;}"
@@ -252,10 +267,10 @@ def _title(idx: int, it: dict) -> str:
 
 def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
     _page_css()
-    box = st.container(border=True)
+    box = st.container(border=True, key=f"bt_row_{it['id']}")
     with box:
         open_now = bs.state().get("open") == it["id"]
-        cols = st.columns([5, 2, 1], vertical_alignment="center")
+        cols = st.columns([3, 1], vertical_alignment="center")
         title = _title(idx, it)
         if it["status"] == "read":
             if cols[0].button(("▼ " if open_now else "▶ ") + title, key=f"bt_title_{it['id']}",
@@ -268,7 +283,7 @@ def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
         seq = it.setdefault("seq", 0)
         if it.get("page_jobs"):
             # the next page is being read: the button itself shows the scanning
-            cols[1].markdown("<div class='bt-scan'>Page padh raha hai</div>", unsafe_allow_html=True)
+            cols[1].markdown("<div class='bt-scan'>Padh raha hai</div>", unsafe_allow_html=True)
         elif it["status"] in ("read", "reading") and bs.can_take_page(it):
             with cols[1].container(key=f"bpgbox_{it['id']}_{seq}"):
                 f = st.file_uploader("Agla page", type=["jpg", "jpeg", "png", "pdf"],
@@ -278,22 +293,20 @@ def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
                 it["seq"] = seq + 1
                 it["page_error"] = err
                 st.rerun()
-        if cols[2].button("🗑", key=f"batch_rm_{it['id']}", help="Hatao"):
-            bs.remove(it["id"])
-            st.rerun()
-
         if it.get("page_error"):
             st.caption(f":red[{it['page_error']}]")
 
         if it["status"] == "failed":
             st.caption("• Photo saaf nahi thi - dobara photo lo")
             _render_retake(it, store_id)
+            _render_delete(it)
             return
         if it["status"] != "read":
             return
 
         if open_now:
             _render_full_review(it)
+            _render_delete(it)
         elif edit and not it.get("page_jobs"):
             for r in it["reasons"]:
                 st.caption(f"• {r}")
@@ -305,6 +318,15 @@ def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
             _render_editor(it, info, red=(it["verdict"] == bs.RED))
             if it["verdict"] == bs.RED:
                 _render_retake(it, store_id)
+            _render_delete(it)
+
+
+def _render_delete(it: dict) -> None:
+    if st.button("🗑 Ye bill hatao", key=f"batch_rm_{it['id']}"):
+        bs.remove(it["id"])
+        if bs.state().get("open") == it["id"]:
+            bs.state()["open"] = None
+        st.rerun()
 
 
 def _render_retake(it: dict, store_id) -> None:
