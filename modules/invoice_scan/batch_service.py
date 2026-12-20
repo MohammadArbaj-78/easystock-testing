@@ -208,6 +208,7 @@ def _poll_pages(it: dict) -> None:
             continue
         if it["status"] != "read" or it["session"] is None:
             continue
+        before = {r.get("_row_id") for r in it["session"].get("medicines") or []}
         with _Swap(it):
             rs.add_page(
                 job["hash"], job["name"], result["medicines"],
@@ -216,6 +217,10 @@ def _poll_pages(it: dict) -> None:
                 image_bytes=job["bytes"], image_content_type=job["ctype"],
             )
         it["pages"] = it.get("pages", 1) + 1
+        page_of = it.setdefault("page_of", {})
+        for r in it["session"].get("medicines") or []:
+            if r.get("_row_id") not in before:
+                page_of[r.get("_row_id")] = it["pages"]
         it["page_error"] = ""
         judge(it)
 
@@ -255,7 +260,7 @@ def retake(item: dict, data: bytes, name: str, store_id) -> str:
     item.update({
         "name": name, "bytes": data, "ctype": content_type(name), "hash": digest,
         "status": "reading", "session": None, "error": "", "verdict": None, "reasons": [],
-        "pages": 1, "page_jobs": [], "page_error": "", "extra_yellow": [], "info": None,
+        "pages": 1, "page_jobs": [], "page_error": "", "extra_yellow": [], "info": None, "page_of": {},
         "future": _pool().submit(_read_bill, data, name, _model_for_store(store_id)),
     })
     return ""

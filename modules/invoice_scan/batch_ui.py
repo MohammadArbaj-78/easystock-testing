@@ -104,6 +104,7 @@ def _render_list(store_id) -> None:
 
 
 def _list_body(store_id) -> None:
+    _page_css()
     bs.poll()
     for it in bs.items():
         bs.sync_item(it)
@@ -126,7 +127,7 @@ def _list_body(store_id) -> None:
         for col, key, label, n in (
             (cols[0], bs.GREEN, "🟢 Pakka", c[bs.GREEN]),
             (cols[1], bs.YELLOW, "🟡 Dekhna", c[bs.YELLOW]),
-            (cols[2], bs.RED, "🔴 Theek", c[bs.RED]),
+            (cols[2], bs.RED, "🔴 Galat", c[bs.RED]),
         ):
             if col.button(f"{label} {n}", key=f"batch_flt_{key}", type="primary" if flt == key else "secondary",
                           use_container_width=True):
@@ -152,6 +153,7 @@ def _list_body(store_id) -> None:
             + (f" ({summary['failed']} save nahi ho paye)" if summary["failed"] else "")
         )
 
+    shown = 0
     for idx, it in enumerate(its, start=1):
         if flt != "all" and it["status"] == "read" and it["verdict"] != flt:
             continue
@@ -162,6 +164,9 @@ def _list_body(store_id) -> None:
         if flt != "all" and it["status"] == "reading":
             continue
         _render_item(idx, it, store_id, edit=flt in (bs.YELLOW, bs.RED))
+        shown += 1
+    if not shown and flt != "all":
+        st.info("Is rang ka abhi koi bill nahi hai.")
 
     _render_save(store_id)
 
@@ -211,36 +216,43 @@ def _do_save(store_id) -> None:
 def _page_css() -> None:
     def rule(prefix, label):
         box = f"[class*='st-key-{prefix}']"
+        dz = f"{box} [data-testid='stFileUploaderDropzone']"
         return (
-            f"{box} [data-testid='stFileUploaderDropzone']"
-            "{border:1px solid rgba(49,51,63,0.2);background:transparent;border-radius:0.5rem;"
-            "padding:0;justify-content:center;min-height:2.2rem;}"
-            f"{box} [data-testid='stFileUploaderDropzoneInstructions']{{display:none !important;}}"
-            f"{box} [data-testid^='stFileUploaderFile']{{display:none !important;}}"
-            f"{box} [data-testid='stFileUploaderDropzone'] button"
-            "{width:100%;min-height:2.2rem;border:none;background:transparent;font-size:0 !important;color:transparent !important;}"
-            f"{box} [data-testid='stFileUploaderDropzone'] button *{{display:none !important;}}"
-            f"{box} [data-testid='stFileUploaderDropzone'] button::after"
-            f"{{content:'{label}';font-size:0.8rem;font-weight:500;color:#262730;}}"
+            # the whole uploader is ONE small button-sized block; anything else it wants to
+            # show (file chip, spinner, hint) is hidden / clipped, the button covers it
+            f"{dz}{{position:relative;height:2.2rem;min-height:2.2rem;overflow:hidden;padding:0;"
+            "border:1px solid rgba(49,51,63,0.2);background:transparent;border-radius:0.5rem;}"
+            f"{dz} *{{visibility:hidden !important;}}"
+            f"{dz} button{{visibility:visible !important;position:absolute;inset:0;width:100%;height:100%;"
+            "border:none;background:transparent;font-size:0 !important;color:transparent !important;}"
+            f"{dz} button *{{display:none !important;}}"
+            f"{dz} button::after"
+            f"{{content:'{label}';font-size:0.8rem;font-weight:500;color:#262730;visibility:visible;}}"
         )
     st.markdown(
         "<style>" + rule("bpgbox_", "➕ Agla page") + rule("brtbox_", "📷 Dobara photo")
-        + "[class*='st-key-bt_title_'] button{justify-content:flex-start;text-align:left;"
+        + "[class*='st-key-bt_title_'] button{justify-content:flex-start;"
           "min-height:2.2rem;padding:0.2rem 0.6rem;font-size:0.85rem;}"
-        # one row per bill on every screen: title takes the space, page button is a small fixed block
-        + "[class*='st-key-bt_row_']{padding:0 !important;gap:0.4rem !important;}"
-        + "[class*='st-key-bt_row_'] > div > [data-testid='stHorizontalBlock'],"
-          "[class*='st-key-bt_row_'] > [data-testid='stHorizontalBlock']"
+        + "[class*='st-key-bt_title_'] button > div,[class*='st-key-bt_title_'] button p"
+          "{width:100%;text-align:left;justify-content:flex-start;}"
+        # title row only (NOT the review inputs/table inside the card): title takes the space,
+        # the page button is a small fixed block - side by side on every screen
+        + "[class*='st-key-bt_head_'] [data-testid='stHorizontalBlock']"
           "{flex-wrap:nowrap !important;gap:0.4rem !important;}"
-        + "[class*='st-key-bt_row_'] [data-testid='stHorizontalBlock'] > [data-testid='stColumn']:nth-child(1)"
+        + "[class*='st-key-bt_head_'] [data-testid='stColumn']:nth-child(1)"
           "{flex:1 1 0 !important;min-width:0 !important;width:auto !important;}"
-        + "[class*='st-key-bt_row_'] [data-testid='stHorizontalBlock'] > [data-testid='stColumn']:nth-child(2)"
+        + "[class*='st-key-bt_head_'] [data-testid='stColumn']:nth-child(2)"
           "{flex:0 0 108px !important;min-width:0 !important;width:108px !important;}"
         # the three filter buttons side by side, small
         + ".st-key-bt_filters [data-testid='stHorizontalBlock']{flex-wrap:nowrap !important;gap:0.35rem !important;}"
         + ".st-key-bt_filters [data-testid='stColumn']{flex:1 1 0 !important;min-width:0 !important;width:auto !important;}"
         + ".st-key-bt_filters button{min-height:2.2rem;padding:0.2rem 0.2rem;font-size:0.8rem;}"
-        # the "reading" look of the page button: a light bar sweeping to and fro
+        # problem rows / full review: same fixed column widths + sideways scroll as the review table
+        + "[class*='st-key-bt_scroll_']{overflow-x:auto;-webkit-overflow-scrolling:touch;}"
+        + "[class*='st-key-bt_scroll_'] [data-testid='stHorizontalBlock']"
+          "{flex-wrap:nowrap !important;width:max-content !important;}"
+        + "[class*='st-key-bt_scroll_'] [data-testid='stColumn']{flex:none !important;min-width:0 !important;}"
+        # the reading look of the page button: a light bar sweeping to and fro
         + ".bt-scan{position:relative;overflow:hidden;height:2.2rem;border-radius:0.5rem;"
           "border:1px solid rgba(26,122,110,0.45);display:flex;align-items:center;justify-content:center;"
           "font-size:0.75rem;color:#1A7A6E;background:rgba(26,122,110,0.06);}"
@@ -266,11 +278,11 @@ def _title(idx: int, it: dict) -> str:
 
 
 def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
-    _page_css()
-    box = st.container(border=True, key=f"bt_row_{it['id']}")
+    box = st.container(border=True)
     with box:
         open_now = bs.state().get("open") == it["id"]
-        cols = st.columns([3, 1], vertical_alignment="center")
+        with st.container(key=f"bt_head_{it['id']}"):
+            cols = st.columns([3, 1], vertical_alignment="center")
         title = _title(idx, it)
         if it["status"] == "read":
             if cols[0].button(("▼ " if open_now else "▶ ") + title, key=f"bt_title_{it['id']}",
@@ -351,16 +363,24 @@ def _render_header_inputs(it: dict, fields) -> None:
         col.text_input(labels[f], value=h.get(f, ""), key=f"bh_{it['id']}_{f}_v{ver}")
 
 
-def _render_table_rows(it: dict, rows) -> None:
+def _render_table_rows(it: dict, rows, mark_pages: bool = False) -> None:
     from modules.invoice_scan import review_service as rs, review_ui
     with bs._Swap(it):
         meds = rs.get_medicines_with_live_warnings()
         errors = rs.validate_all_medicines()
         with st.container(key=f"bt_scroll_{it['id']}"):
             review_ui._render_table_header()
+            last_page = None
+            page_of = it.get("page_of") or {}
             for i in rows:
-                if i < len(meds):
-                    review_ui._render_medicine_row(i, meds[i], errors.get(i, []))
+                if i >= len(meds):
+                    continue
+                if mark_pages and it.get("pages", 1) > 1:
+                    pg = page_of.get(meds[i].get("_row_id"), 1)
+                    if pg != last_page:
+                        st.markdown(f"**📄 Page {pg}**")
+                        last_page = pg
+                review_ui._render_medicine_row(i, meds[i], errors.get(i, []))
 
 
 def _render_editor(it: dict, info: dict, red: bool) -> None:
@@ -377,7 +397,7 @@ def _render_full_review(it: dict) -> None:
         st.caption(f"• {r}")
     _render_header_inputs(it, ("agency_name", "grand_total", "invoice_date"))
     n = len((it["session"] or {}).get("medicines") or [])
-    _render_table_rows(it, list(range(n)))
+    _render_table_rows(it, list(range(n)), mark_pages=True)
 
 
 def _head(it: dict) -> str:
