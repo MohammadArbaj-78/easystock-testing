@@ -132,7 +132,7 @@ def _list_body(store_id) -> None:
             if col.button(f"{label} {n}", key=f"batch_flt_{key}", type="primary" if flt == key else "secondary",
                           use_container_width=True):
                 bs.state()["filter"] = "all" if flt == key else key
-                st.rerun()
+                _soft()
     extra = []
     if c["reading"]:
         extra.append(f"⏳ padh rahe {c['reading']}")
@@ -177,6 +177,20 @@ def _list_body(store_id) -> None:
             st.rerun()
 
 
+def _soft() -> None:
+    """Refresh only the bill list (fast). Everything on this list lives in one fragment."""
+    st.rerun(scope="fragment")
+
+
+def _after_upload(was_pending: int) -> None:
+    """A page / retake photo started reading. When nothing was being read before, the
+    3-second auto-refresh is not running yet - a full refresh starts it."""
+    if was_pending:
+        _soft()
+    else:
+        st.rerun()
+
+
 def _render_save(store_id) -> None:
     ready = bs.ready_items()
     if not ready:
@@ -191,12 +205,12 @@ def _render_save(store_id) -> None:
             _do_save(store_id)
         if c2.button("Nahi", key="batch_save_no"):
             bs.state()["confirm"] = False
-            st.rerun()
+            _soft()
         return
     if st.button(f"✅ Saare bill save karo ({len(ready)})", key="batch_save_all", type="primary"):
         if n_yellow:
             bs.state()["confirm"] = True
-            st.rerun()
+            _soft()
         _do_save(store_id)
     red = bs.counts()[bs.RED]
     if red:
@@ -252,13 +266,20 @@ def _page_css() -> None:
         + "[class*='st-key-bt_scroll_'] [data-testid='stHorizontalBlock']"
           "{flex-wrap:nowrap !important;width:max-content !important;}"
         + "[class*='st-key-bt_scroll_'] [data-testid='stColumn']{flex:none !important;min-width:0 !important;}"
-        # the reading look of the page button: a light bar sweeping to and fro
+        # the reading look of the page button: same size/border as the button, a light bar sweeps
         + ".bt-scan{position:relative;overflow:hidden;height:2.2rem;border-radius:0.5rem;"
-          "border:1px solid rgba(26,122,110,0.45);display:flex;align-items:center;justify-content:center;"
-          "font-size:0.75rem;color:#1A7A6E;background:rgba(26,122,110,0.06);}"
-        + ".bt-scan::after{content:'';position:absolute;top:0;bottom:0;width:35%;left:-35%;"
+          "border:1px solid rgba(49,51,63,0.2);display:flex;align-items:center;justify-content:center;"
+          "font-size:0.8rem;font-weight:500;color:#262730;background:transparent;box-sizing:border-box;}"
+        + ".bt-scan::after,[class*='st-key-bpgbox_'] [data-testid='stFileUploaderDropzone']:has(:is("
+          "[data-testid^='stFileUploaderFile'],[data-testid='stFileChip'],[role='progressbar'],"
+          "[data-testid='stFileUploaderDeleteBtn']))::after"
+          "{content:'';position:absolute;top:0;bottom:0;width:35%;left:-35%;pointer-events:none;"
           "background:linear-gradient(90deg,transparent,rgba(26,122,110,0.35),transparent);"
           "animation:bt-sweep 1.2s ease-in-out infinite alternate;}"
+        # while the photo is still travelling to the server the button already says "Padh raha hai"
+        + "[class*='st-key-bpgbox_'] [data-testid='stFileUploaderDropzone']:has(:is("
+          "[data-testid^='stFileUploaderFile'],[data-testid='stFileChip'],[role='progressbar'],"
+          "[data-testid='stFileUploaderDeleteBtn'])) button::after{content:'Padh raha hai' !important;}"
         + "@keyframes bt-sweep{from{left:-35%;}to{left:100%;}}"
         + "</style>",
         unsafe_allow_html=True,
@@ -288,7 +309,7 @@ def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
             if cols[0].button(("▼ " if open_now else "▶ ") + title, key=f"bt_title_{it['id']}",
                               use_container_width=True):
                 bs.state()["open"] = None if open_now else it["id"]
-                st.rerun()
+                _soft()
         else:
             cols[0].markdown(f"**{title}**")
 
@@ -301,10 +322,11 @@ def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
                 f = st.file_uploader("Agla page", type=["jpg", "jpeg", "png", "pdf"],
                                      key=f"bpg_{it['id']}_{seq}", label_visibility="collapsed")
             if f is not None:
+                was = bs.pending_count()
                 err = bs.add_page_photo(it, f.getvalue(), f.name, store_id)
                 it["seq"] = seq + 1
                 it["page_error"] = err
-                st.rerun()
+                _after_upload(was)
         if it.get("page_error"):
             st.caption(f":red[{it['page_error']}]")
 
@@ -338,7 +360,7 @@ def _render_delete(it: dict) -> None:
         bs.remove(it["id"])
         if bs.state().get("open") == it["id"]:
             bs.state()["open"] = None
-        st.rerun()
+        _soft()
 
 
 def _render_retake(it: dict, store_id) -> None:
@@ -348,10 +370,11 @@ def _render_retake(it: dict, store_id) -> None:
         f = st.file_uploader("Dobara photo", type=["jpg", "jpeg", "png", "pdf"],
                              key=f"brt_{it['id']}_{seq}", label_visibility="collapsed")
     if f is not None:
+        was = bs.pending_count()
         err = bs.retake(it, f.getvalue(), f.name, store_id)
         it["seq"] = seq + 1
         it["page_error"] = err
-        st.rerun()
+        _after_upload(was)
 
 
 def _render_header_inputs(it: dict, fields) -> None:

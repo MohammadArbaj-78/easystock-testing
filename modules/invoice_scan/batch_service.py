@@ -15,15 +15,18 @@ So ledger / stock / agency-medicine rules stay exactly the same.
 """
 import hashlib
 import io
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import streamlit as st
 
 MAX_BILLS = 10
-OCR_WORKERS = 3
-MAX_SIDE = 1600           # long side of a photo sent for reading (pixels)
+OCR_WORKERS = 4
+MAX_SIDE = 3000           # same as the single-bill scan (small batch/expiry digits need it)
 TOTAL_TOLERANCE = 0.03    # line amounts may differ 3% from the grand total
+
+READ_TIMEOUT = 180        # seconds; a reading that hangs longer is given up
 
 STATE_KEY = "batch_scan"
 
@@ -69,7 +72,7 @@ def downscale(data: bytes, name: str):
         if img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
         out = io.BytesIO()
-        img.save(out, format="JPEG", quality=88)
+        img.save(out, format="JPEG", quality=92)
         base = name.rsplit(".", 1)[0] if "." in name else name
         return out.getvalue(), base + ".jpg"
     except Exception:
@@ -140,6 +143,7 @@ def add_photo(data: bytes, name: str, store_id) -> dict:
             return {"status": "dup"}
     item = {
         "id": uuid.uuid4().hex[:8],
+        "store_id": store_id,
         "name": name,
         "bytes": data,
         "ctype": content_type(name),
@@ -160,19 +164,45 @@ def add_photo(data: bytes, name: str, store_id) -> dict:
     }
     model = _model_for_store(store_id)
     item["future"] = _pool().submit(_read_bill, data, name, model)
+    item["t0"] = time.time()
     items().append(item)
     return item
+
+
+def _log_usage(item: dict, result=None, error=None) -> None:
+    """Same API-usage record the single-bill scan writes (admin counts scans)."""
+    try:
+        from core.usage_log import log_api_request
+        sid = item.get("store_id")
+        if error is not None:
+            log_api_request(sid, "gemini_invoice_scan", "error", error_message=str(error)[:200])
+        else:
+            log_api_request(sid, "gemini_invoice_scan", "success", model=(result or {}).get("model"),
+                            duration_seconds=(result or {}).get("extraction_time_seconds"))
+    except Exception:
+        pass
 
 
 def poll() -> None:
     """Main thread: pick up finished readings (bills and extra pages)."""
     for it in items():
         fut = it.get("future")
+        if it["status"] == "reading" and fut is not None and not fut.done() \
+                and time.time() - it.get("t0", time.time()) > READ_TIMEOUT:
+            fut.cancel()
+            it["future"] = None
+            it["status"] = "failed"
+            it["verdict"] = RED
+            it["reasons"] = ["Bahut der lag gayi - dobara photo lo"]
+            _poll_pages(it)
+            continue
         if it["status"] == "reading" and fut is not None and fut.done():
             it["future"] = None
             try:
                 result = fut.result()
+                _log_usage(it, result=result)
             except Exception as exc:        # GeminiAPIError / OCRError / anything
+                _log_usage(it, error=exc)
                 it["status"] = "failed"
                 it["error"] = str(exc)[:200]
                 it["verdict"] = RED
@@ -197,13 +227,19 @@ def _poll_pages(it: dict) -> None:
     if it["status"] == "failed":
         jobs.clear()            # the bill itself could not be read: its pages have nowhere to go
         return
+    if jobs and not jobs[0]["future"].done() \
+            and time.time() - jobs[0].get("t0", time.time()) > READ_TIMEOUT:
+        jobs.pop(0)["future"].cancel()
+        it["page_error"] = "Page padhne me bahut der lagi - dobara upload karo"
     while jobs and it["status"] == "read" and jobs[0]["future"].done():
         job = jobs.pop(0)
         try:
             result = job["future"].result()
             if not result.get("medicines"):
                 raise ValueError("Is page me koi dawai nahi mili")
+            _log_usage(it, result=result)
         except Exception as exc:
+            _log_usage(it, error=exc)
             it["page_error"] = f"Page padha nahi gaya: {str(exc)[:120]}"
             continue
         if it["status"] != "read" or it["session"] is None:
@@ -246,7 +282,8 @@ def add_page_photo(item: dict, data: bytes, name: str, store_id) -> str:
         return "Ye page pehle se juda hai"
     fut = _pool().submit(_read_bill, data, name, _model_for_store(store_id))
     item.setdefault("page_jobs", []).append(
-        {"future": fut, "hash": digest, "name": name, "bytes": data, "ctype": content_type(name)})
+        {"future": fut, "hash": digest, "name": name, "bytes": data, "ctype": content_type(name),
+         "t0": time.time()})
     item["page_error"] = ""
     return ""
 
@@ -262,6 +299,7 @@ def retake(item: dict, data: bytes, name: str, store_id) -> str:
         "status": "reading", "session": None, "error": "", "verdict": None, "reasons": [],
         "pages": 1, "page_jobs": [], "page_error": "", "extra_yellow": [], "info": None, "page_of": {},
         "future": _pool().submit(_read_bill, data, name, _model_for_store(store_id)),
+        "t0": time.time(),
     })
     return ""
 
