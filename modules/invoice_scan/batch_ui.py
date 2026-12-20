@@ -244,7 +244,7 @@ def _page_css() -> None:
             f"{{content:'{label}';font-size:0.8rem;font-weight:500;color:#262730;visibility:visible;}}"
         )
     st.markdown(
-        "<style>" + rule("bpgbox_", "➕ Agla page") + rule("brtbox_", "📷 Dobara photo")
+        "<style>" + "".join(rule(f"bpgbox_p{n}_", f"➕ Page {n}") for n in range(2, 6)) + rule("brtbox_", "📷 Dobara photo")
         + "[class*='st-key-bt_title_'] button{justify-content:flex-start;"
           "min-height:2.2rem;padding:0.2rem 0.6rem;font-size:0.85rem;}"
         + "[class*='st-key-bt_title_'] button > div,[class*='st-key-bt_title_'] button p"
@@ -318,7 +318,8 @@ def _render_item(idx: int, it: dict, store_id, edit: bool) -> None:
             # the next page is being read: the button itself shows the scanning
             cols[1].markdown("<div class='bt-scan'>Padh raha hai</div>", unsafe_allow_html=True)
         elif it["status"] in ("read", "reading") and bs.can_take_page(it):
-            with cols[1].container(key=f"bpgbox_{it['id']}_{seq}"):
+            next_no = it.get("pages", 1) + len(it.get("page_jobs") or []) + 1   # button says which page comes next
+            with cols[1].container(key=f"bpgbox_p{min(next_no, 5)}_{it['id']}_{seq}"):
                 f = st.file_uploader("Agla page", type=["jpg", "jpeg", "png", "pdf"],
                                      key=f"bpg_{it['id']}_{seq}", label_visibility="collapsed")
             if f is not None:
